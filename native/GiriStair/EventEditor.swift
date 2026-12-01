@@ -400,7 +400,7 @@ struct GiriEventEditor: View {
             dismiss()
         }
         .sheet(item: $editingRule) { rule in
-            NavigationStack { GiriRuleEditor(rule: rule) { saved in applyLiveRule(saved.id, saved: saved) } }
+            NavigationStack { GiriRuleEditor(rule: rule, contextEventID: draft.id) { saved in applyLiveRule(saved.id, saved: saved) } }
         }
         .sheet(item: $creatingRule) { rule in
             NavigationStack { GiriRuleEditor(rule: rule, isNew: true) { saved in pendingRule = nil; applyLiveRule(saved.id, saved: saved) } }
@@ -518,9 +518,9 @@ struct GiriEventEditor: View {
                     Spacer(minLength: 0)
                 }
                 .buttonStyle(.borderless).font(.subheadline)
-            } else if let rule = draft.ruleID.flatMap({ store.rule($0) }) {
+            } else if let rule = store.appliedRule(for: draft) {
                 GiriRuleDetailRows(rule: rule)
-                Button("このルールを直す", systemImage: "square.and.pencil") { editingRule = rule }
+                Button("このルールを直す", systemImage: "square.and.pencil") { editingRule = store.rule(rule.id) ?? rule }
                     .buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
             } else {
                 Text("ルールを選ぶと、段階・勝ち抜け・審査方法などをまとめて入れられます。").font(.caption).foregroundStyle(.secondary)
@@ -540,7 +540,7 @@ struct GiriEventEditor: View {
     }
 
     private func applyLiveRule(_ id: String?, saved: GiriRule? = nil) {
-        guard let id, let rule = saved ?? store.rule(id) else { draft.ruleID = nil; return }
+        guard let id, let rule = saved ?? store.rule(id) else { draft.ruleID = nil; draft.appliedRule = nil; return }
         // 0.32：新しく登録する大会で、自動で入れた最初の回（名前も日程もまだ触っていない回）だけがある時は、
         // その回をルールの流れ（「予選1回戦」など）で作り直す。始まりの日時は引き継ぐ。
         var flowStart: Date? = nil

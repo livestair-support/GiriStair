@@ -359,7 +359,8 @@ struct GiriSiteDetail: View {
 
     @ViewBuilder private func seasonTotalsRows(site: OnlineSite, seasonID: String?, seasonName: String) -> some View {
         // 0.23：シーズンのルールが「規定回答数の上位の平均」なら、上位の規定回答数分だけで平均する。
-        let rule = site.ruleID(forSeason: seasonID).flatMap { store.rule($0) }
+        // 0.37：そのシーズンに適用した時のルールで計算する（ルール一覧の内容を後で直しても、終わったシーズンの合計は変わらない）。
+        let rule = store.appliedRule(for: site, seasonID: seasonID)
         // 0.28：リーグごとに「上から○回答の平均」が決まっている時は、その数で平均する（タッグもリーグの数を使う）。
         let league = seasonLeague(site: site, seasonID: seasonID)
         // 0.28：タッグで出た回（回ごとの相手）があるシーズンはタッグとして出す。
@@ -463,7 +464,7 @@ struct GiriSiteDetail: View {
         }) {
             VStack(spacing: 0) {
                 GiriProfileInfoRow(title: "形式", value: site.format.title, labelWidth: 80, verticalPadding: 8)
-                if let rule = site.currentRuleID.flatMap({ store.rule($0) }) {
+                if let rule = store.currentAppliedRule(for: site) {
                     Divider().overlay(appSeparatorColor)
                     GiriProfileInfoRow(title: "ルール", value: rule.displayName, labelWidth: 80, verticalPadding: 8)
                 }

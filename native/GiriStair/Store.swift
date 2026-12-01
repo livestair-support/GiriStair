@@ -334,7 +334,7 @@ final class GiriStore: ObservableObject {
             if !key.isEmpty && handles[key] == nil { handles[key] = entry.handle }
         }
         try mutate { next in
-            Self.upsert(event, into: &next.events)
+            Self.upsert(Self.snapshottingRule(event, rules: next.rules), into: &next.events)
             var known = Set(next.players.map { playerSearchKey($0.name) })
             for name in names {
                 let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -480,7 +480,7 @@ final class GiriStore: ObservableObject {
         try notes.forEach { try $0.validate() }
         guard Set(notes.map(\.id)).count == notes.count else { throw GiriDataError.invalid("回答メモのIDが重複しています。") }
         try mutate { next in
-            Self.upsert(event, into: &next.events)
+            Self.upsert(Self.snapshottingRule(event, rules: next.rules), into: &next.events)
             for note in notes { Self.upsert(note, into: &next.notes) }
         }
     }
@@ -817,7 +817,7 @@ final class GiriStore: ObservableObject {
             site.leagueChanges.append(SiteLeagueChange(id: "season-start:" + site.id, sourceEventID: "season-start:" + site.id, fromLeague: site.affiliation, toLeague: site.affiliation, effectiveFrom: settings.seasonStart ?? settings.anchorStart, seasonName: settings.seasonName))
         }
         try mutate { next in
-            Self.upsert(site, into: &next.onlineSites)
+            Self.upsert(Self.snapshottingSeasonRules(site, rules: next.rules), into: &next.onlineSites)
             // Give old same-season snapshots a stable identity once. A rename
             // or a rule revision then cannot fragment season totals.
             if let oldName = previousSettings?.seasonName, let previousSeasonID {
@@ -1269,18 +1269,41 @@ final class GiriStore: ObservableObject {
 
     var rules: [GiriRule] { document.rules }
     func rule(_ id: String) -> GiriRule? { document.rules.first { $0.id == id } }
-    func saveRule(_ candidate: GiriRule) throws {
+    /// 大会に適用したルール。適用した時の写しを使い、写しのない以前の記録はルール一覧の今の内容を使う。
+    func appliedRule(for event: GiriEvent) -> GiriRule? { event.appliedRule ?? event.ruleID.flatMap { rule($0) } }
+    /// サイトのシーズンに適用したルール（写しがなければルール一覧の今の内容）。
+    func appliedRule(for site: OnlineSite, seasonID: String?) -> GiriRule? {
+        let key = giriSeasonRuleKey(seasonID)
+        return site.seasonRules[key] ?? site.seasonRuleIDs[key].flatMap { rule($0) }
+    }
+    /// サイトの今のシーズンに適用したルール。
+    func currentAppliedRule(for site: OnlineSite) -> GiriRule? { appliedRule(for: site, seasonID: site.cycleSettings?.seasonID) }
+    /// そのルールを使っている大会とシーズンの数（excludingEventID の大会は数えない）。
+    func ruleUsageCount(_ id: String, excludingEventID: String? = nil) -> Int {
+        events.filter { $0.ruleID == id && $0.id != excludingEventID }.count
+            + onlineSites.reduce(0) { count, site in count + site.seasonRuleIDs.values.filter { $0 == id }.count }
+    }
+    /// ルールを保存する。reflectingToUsers が真なら、使っている大会・シーズンの写しもこの内容にする（以前の版と同じ）。
+    /// 偽なら、使っている大会・シーズンには直す前の内容を写して残す（これから選ぶ所だけ新しい内容になる）。
+    func saveRule(_ candidate: GiriRule, reflectingToUsers: Bool = false) throws {
         var rule = candidate
         rule.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
         rule.leagues = rule.leagues.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         rule.stages = rule.stages.filter { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.kind != nil }
         rule.updatedAt = Date()
         try rule.validate()
-        try mutate { next in Self.upsert(rule, into: &next.rules) }
+        let saved = rule
+        try mutate { next in
+            let previous = next.rules.first { $0.id == saved.id }
+            Self.snapshotRuleUsers(of: saved.id, previous: previous, replacement: reflectingToUsers ? saved : nil, in: &next)
+            Self.upsert(saved, into: &next.rules)
+        }
     }
     /// ルールを消す。選んでいたシーズン・大会からは外す（日程などはそのまま残す）。
+    /// 使っていた大会・シーズンには消す前の内容を写して残すので、過去の表示と合計成績は変わらない。
     func deleteRule(_ id: String) throws {
         try mutate { next in
+            Self.snapshotRuleUsers(of: id, previous: next.rules.first { $0.id == id }, replacement: nil, in: &next)
             next.rules.removeAll { $0.id == id }
             for index in next.onlineSites.indices { next.onlineSites[index].seasonRuleIDs = next.onlineSites[index].seasonRuleIDs.filter { $0.value != id } }
             for index in next.events.indices where next.events[index].ruleID == id { next.events[index].ruleID = nil }
@@ -1292,9 +1315,39 @@ final class GiriStore: ObservableObject {
         if let ruleID, let rule = rule(ruleID) {
             giriApplyRule(rule, to: &site)
         } else {
-            site.seasonRuleIDs.removeValue(forKey: giriSeasonRuleKey(site.cycleSettings?.seasonID))
+            site.removeSeasonRule(forSeason: site.cycleSettings?.seasonID)
         }
         try saveOnlineSite(site)
+    }
+    /// ルールを使っている大会・シーズンに内容を写す。replacement があればすべてその内容にし、
+    /// なければ、まだ写していない所にだけ previous（直す前・消す前の内容）を写す。
+    private static func snapshotRuleUsers(of id: String, previous: GiriRule?, replacement: GiriRule?, in next: inout GiriDocument) {
+        for index in next.events.indices where next.events[index].ruleID == id {
+            if let replacement { next.events[index].appliedRule = replacement }
+            else if next.events[index].appliedRule == nil, let previous { next.events[index].appliedRule = previous }
+        }
+        for index in next.onlineSites.indices {
+            for (key, ruleID) in next.onlineSites[index].seasonRuleIDs where ruleID == id {
+                if let replacement { next.onlineSites[index].seasonRules[key] = replacement }
+                else if next.onlineSites[index].seasonRules[key] == nil, let previous { next.onlineSites[index].seasonRules[key] = previous }
+            }
+        }
+    }
+    /// 大会にルールを選んでいて写しがない時（以前の版の記録など）は、ルール一覧の今の内容を写す。
+    /// 選んでいるルールと写しが違うルールの時は、選んでいるルールにそろえる。ルールを外した記録（ruleID が空）の写しは変えない。
+    private static func snapshottingRule(_ event: GiriEvent, rules: [GiriRule]) -> GiriEvent {
+        guard let id = event.ruleID, event.appliedRule?.id != id, let rule = rules.first(where: { $0.id == id }) else { return event }
+        var value = event
+        value.appliedRule = rule
+        return value
+    }
+    /// サイトのシーズンごとのルールの写しを、選んでいるルールにそろえる（写しがない時はルール一覧の今の内容）。
+    private static func snapshottingSeasonRules(_ site: OnlineSite, rules: [GiriRule]) -> OnlineSite {
+        var value = site
+        for (key, id) in site.seasonRuleIDs where value.seasonRules[key]?.id != id {
+            if let rule = rules.first(where: { $0.id == id }) { value.seasonRules[key] = rule }
+        }
+        return value
     }
     /// 次のお題を待っている間（シーズンの合間など）から、次の回の投稿締切で再開する。
     func resumeSiteCycle(_ siteID: String, firstDeadline: Date, cycleNumber: Int?) throws {
