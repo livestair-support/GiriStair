@@ -1014,16 +1014,17 @@ struct GiriPlayerDetail: View {
         let keys = store.nameKeys(for: player.name)
         let selfKeys = store.preferences.selfKeys
         let together = store.events.filter { $0.isActualParticipant && giriEventPeople($0).contains { keys.contains(playerSearchKey($0)) } }
-        let completed = together.filter { $0.isCountableParticipation(now: now) }
-        let mine = store.events.filter { $0.isCountableParticipation(now: now) }
+        // 会の中の大会は、元の会と合わせて会として1回に数える。
+        let completed = giriMeetingRecords(together.filter { $0.isCountableParticipation(now: now) })
+        let mine = giriMeetingRecords(store.events.filter { $0.isCountableParticipation(now: now) })
         let years = Array(Set(completed.compactMap(giriAnalyticsDate).map { String(Calendar(identifier: .gregorian).component(.year, from: $0)) })).sorted(by: >)
         func inYear(_ event: GiriEvent) -> Bool {
             year == "all" || giriAnalyticsDate(event).map { String(Calendar(identifier: .gregorian).component(.year, from: $0)) } == year
         }
         let period = completed.filter(inYear)
         // 主催は共催も含める。MC・審査員は別に数える。
-        let hosted = store.events.filter { $0.isCountableParticipation(now: now) && $0.isHosted(byKeys: keys) && inYear($0) }
-        let staffed = store.events.filter { $0.isCountableParticipation(now: now) && $0.isMCOrJudge(byKeys: keys) && inYear($0) }
+        let hosted = giriMeetingRecords(store.events.filter { $0.isCountableParticipation(now: now) && $0.isHosted(byKeys: keys) && inYear($0) })
+        let staffed = giriMeetingRecords(store.events.filter { $0.isCountableParticipation(now: now) && $0.isMCOrJudge(byKeys: keys) && inYear($0) })
         let ordered = completed.filter { giriAnalyticsDate($0) != nil }.sorted { (giriAnalyticsDate($0) ?? .distantPast) < (giriAnalyticsDate($1) ?? .distantPast) }
         let upcoming = together.filter { [.upcoming, .ongoing].contains($0.participationState(now: now)) }
             .sorted { (giriAnalyticsDate($0) ?? .distantFuture) < (giriAnalyticsDate($1) ?? .distantFuture) }
@@ -1668,7 +1669,8 @@ struct GiriVenueDetail: View {
     private func analyticsPage(_ venue: GiriVenue) -> some View {
         let now = Date()
         let selfKeys = store.preferences.selfKeys
-        let all = store.events.filter { $0.isCountableParticipation(now: now) && matches($0, venue: venue) }
+        // 会の中の大会は、元の会と合わせて会として1回に数える。
+        let all = giriMeetingRecords(store.events.filter { $0.isCountableParticipation(now: now) && matches($0, venue: venue) })
         let years = Array(Set(all.compactMap(giriAnalyticsDate).map { String(Calendar(identifier: .gregorian).component(.year, from: $0)) })).sorted(by: >)
         let period = all.filter { event in
             year == "all" || giriAnalyticsDate(event).map { String(Calendar(identifier: .gregorian).component(.year, from: $0)) } == year

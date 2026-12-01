@@ -567,6 +567,18 @@ struct DomainRegression {
             var secondChartEvent = chartEvent; secondChartEvent.id = "second-chart"; secondChartEvent.eventFormat = .onlineLong
             let mixedChart = giriMonthlySeries(events: [chartEvent, secondChartEvent], year: 2026, calendar: chartCalendar, now: anchor)
             try check(mixedChart.maximum == 2 && mixedChart.values.filter { $0.count > 0 }.count == 2, "monthly chart keeps distinct format series and a stacked integer total")
+
+            // 会としての参加回数：会の中の大会は元の会と合わせて1件（集計・共有画像・プレイヤー詳細・会場詳細で同じ）。
+            var meetingParent = GiriEvent(title: "元の会"); meetingParent.id = "meeting-parent"
+            var firstInside = GiriEvent(title: "中の大会1"); firstInside.id = "meeting-child-1"; firstInside.parentEventId = meetingParent.id
+            var secondInside = GiriEvent(title: "中の大会2"); secondInside.id = "meeting-child-2"; secondInside.parentEventId = meetingParent.id
+            var otherMeeting = GiriEvent(title: "別の会"); otherMeeting.id = "meeting-other"
+            try check(giriMeetingRecords([firstInside, meetingParent, secondInside, otherMeeting]).map(\.id) == [meetingParent.id, otherMeeting.id],
+                      "tournaments inside a meeting count once together with the meeting, which represents them")
+            try check(giriMeetingRecords([firstInside, secondInside]).map(\.id) == [firstInside.id],
+                      "tournaments inside a meeting still count as one meeting when the meeting itself is filtered out")
+            try check(giriMeetingRecords([otherMeeting, meetingParent]).map(\.id) == [otherMeeting.id, meetingParent.id] && giriMeetingRecords([]).isEmpty,
+                      "separate meetings keep their order")
         }
 
         // 0.8 results, prompts with several people's answers, and self aliases.

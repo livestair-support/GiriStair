@@ -69,3 +69,22 @@ func giriMonthlySeries(
     let maximum = months.map { month in counts[month]?.values.reduce(0, +) ?? 0 }.max() ?? 0
     return GiriMonthlySeries(months: months, values: values, maximum: maximum, start: start, end: end)
 }
+
+/// 会としての参加回数に数える記録（会ごとに1件）。会の中の大会（parentEventId）は、元の会と合わせて1件にする。
+/// events は数える記録（参加済み・条件で絞ったもの）を渡す。同じ会の記録が複数ある時は、元の会があれば元の会、
+/// なければ最初の記録を残す（会の種類で「大会」に絞った時など、元の会が入っていなくても会として1件に数える）。
+/// 大会の成績（大会参加・優勝など）は大会ごとに数えるので、この関数を通さない。
+func giriMeetingRecords(_ events: [GiriEvent]) -> [GiriEvent] {
+    var positions: [String: Int] = [:]
+    var meetings: [GiriEvent] = []
+    for event in events {
+        let root = event.parentEventId ?? event.id
+        if let position = positions[root] {
+            if event.id == root { meetings[position] = event }
+        } else {
+            positions[root] = meetings.count
+            meetings.append(event)
+        }
+    }
+    return meetings
+}
