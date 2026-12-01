@@ -992,6 +992,8 @@ struct GiriRuleStage: Codable, Equatable, Identifiable {
     var roundCount: Int? = nil
     /// 0.32：回が何回かある段階の順位の決め方（空：回ごとに勝ち抜け・"total"：回の合計点・"average"：回の平均）。
     var rankBy: String = ""
+    /// 0.38：詳しい通過の条件（上から順に「または」でつなぐ）。空の時は advanceCount・advanceFraction を使う。
+    var advanceClauses: [GiriAdvanceClause] = []
 }
 
 /// 0.32：回が何回かある段階の順位の決め方。
@@ -1004,7 +1006,7 @@ let giriRuleMemberChanges: [(value: String, title: String)] = [("add", "メン�
 let giriRuleStageLineups = ["横並び", "タイマン（1対1）", "グループ対戦", "リーグ（総当たり）", "お題ごとに勝ち抜け"]
 
 extension GiriRuleStage {
-    private enum CodingKeys: String, CodingKey { case id, name, kind, lineup, judging, promptCount, advanceCount, advanceFraction, advanceNote, memberChange, memberChangeCount, roundCount, rankBy }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, lineup, judging, promptCount, advanceCount, advanceFraction, advanceNote, memberChange, memberChangeCount, roundCount, rankBy, advanceClauses }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
@@ -1020,6 +1022,7 @@ extension GiriRuleStage {
         memberChangeCount = try c.decodeIfPresent(Int.self, forKey: .memberChangeCount)
         roundCount = try c.decodeIfPresent(Int.self, forKey: .roundCount)
         rankBy = try c.decodeIfPresent(String.self, forKey: .rankBy) ?? ""
+        advanceClauses = try c.decodeIfPresent([GiriAdvanceClause].self, forKey: .advanceClauses) ?? []
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1036,6 +1039,7 @@ extension GiriRuleStage {
         try c.encodeIfPresent(memberChangeCount, forKey: .memberChangeCount)
         if let roundCount, roundCount > 1 { try c.encode(roundCount, forKey: .roundCount) }
         if !rankBy.isEmpty { try c.encode(rankBy, forKey: .rankBy) }
+        if !advanceClauses.isEmpty { try c.encode(advanceClauses, forKey: .advanceClauses) }
     }
     /// 0.32：段階の名前（空なら種類の名前）。
     var displayName: String {
@@ -1054,8 +1058,11 @@ extension GiriRuleStage {
         return memberChangeCount.map { "\($0)人まで" + title.replacingOccurrences(of: "メンバーを", with: "") } ?? title
     }
     var stageKind: StageKind? { kind.flatMap(StageKind.init(rawValue:)) }
-    /// 0.27：勝ち抜けの条件（上位8人・上位半数など）。
-    var advanceText: String? { giriAdvanceText(count: advanceCount, fraction: advanceFraction) }
+    /// 0.27：勝ち抜けの条件（上位8人・上位半数など）。0.38：詳しい条件がある時はその説明（「各組の上位1人＋全体の上位2人」）。
+    var advanceText: String? {
+        if !advanceClauses.isEmpty { return giriAdvanceClausesText(advanceClauses) }
+        return giriAdvanceText(count: advanceCount, fraction: advanceFraction)
+    }
 }
 
 /// 保存して使い回すルール。ネット大喜利はシーズンごとに、生大喜利は大会ごとに選ぶ。
@@ -1151,6 +1158,13 @@ struct GiriRule: Codable, Equatable, Identifiable {
               regularCycleCount.map({ (1...10000).contains($0) }) ?? true,
               Set(specialPlans.map(\.id)).count == specialPlans.count, Set(stages.map(\.id)).count == stages.count else {
             throw GiriDataError.invalid("ルールの日数・回数を確認してください。")
+        }
+        // 0.38：通過の条件の人数・点のライン。
+        for stage in stages {
+            guard Set(stage.advanceClauses.map(\.id)).count == stage.advanceClauses.count,
+                  stage.advanceClauses.allSatisfy({ ($0.count.map { (1...10000).contains($0) } ?? true) && ($0.threshold.map { $0 >= 0 } ?? true) }) else {
+                throw GiriDataError.invalid("ルールの通過の条件を確認してください。")
+            }
         }
     }
 }
@@ -1510,6 +1524,8 @@ func giriFillingStage(_ stage: ResultStage, from ruleStage: GiriRuleStage) -> Re
     if value.promptCount == nil { value.promptCount = ruleStage.promptCount }
     if value.advanceCount == nil { value.advanceCount = ruleStage.advanceCount }
     if value.kind == nil, let kind = ruleStage.stageKind, kind != giriInferredStageKind(value.name) { value.kind = kind }
+    // 0.38：どのルールの段階かを ID で結ぶ（入力の値ではないので、いつも合わせる）。
+    value.ruleStageID = ruleStage.id
     return value
 }
 
@@ -1883,10 +1899,12 @@ func giriAddingRuleStages(_ rule: GiriRule, to stages: [ResultStage]) -> [Result
         let key = playerSearchKey(item.name)
         if let found = output.firstIndex(where: { $0.roundId == nil && playerSearchKey($0.name) == key }) {
             lastIndex = found
+            if output[found].ruleStageID == nil { output[found].ruleStageID = item.stage.id }
             continue
         }
         var stage = ResultStage()
         stage.name = item.name
+        stage.ruleStageID = item.stage.id
         stage.kind = item.stage.stageKind
         stage.lineup = item.stage.lineup
         stage.judging = item.stage.judging
@@ -1903,9 +1921,15 @@ func giriAddingRuleStages(_ rule: GiriRule, to stages: [ResultStage]) -> [Result
 /// 決勝・回の合計や平均で決める段階の回・条件が分からない時は nil。
 func giriAutoOutcome(_ stage: ResultStage, rule: GiriRule?) -> TournamentOutcome? {
     guard let placement = stage.placement, stage.effectiveKind != .final else { return nil }
-    let ruleStage = rule.flatMap { giriRuleStage(for: stage.name, in: $0) }
+    // 0.38：ルールの段階は ID（ruleStageID）で結んだものを先に使う。
+    let ruleStage = rule.flatMap { giriRuleStage(for: stage, in: $0) }
     // 回の合計・平均で順位を決める段階は、1回ごとの記録では決めない（段階の名前の記録だけで決める）。
     if let ruleStage, !ruleStage.rankBy.isEmpty, playerSearchKey(stage.name) != playerSearchKey(ruleStage.displayName) { return nil }
+    // 0.38：詳しい通過の条件がある段階は、組の上位○人などの1つだけの条件の時だけ、自分の順位から決める。
+    if let ruleStage, !ruleStage.advanceClauses.isEmpty {
+        guard let limit = giriSimpleAdvanceLimit(ruleStage.advanceClauses, entrants: stage.entrantCount), limit > 0 else { return nil }
+        return placement <= limit ? .advanced : .eliminated
+    }
     var limit: Int? = ruleStage?.advanceCount ?? stage.advanceCount
     if limit == nil, let fraction = giriFraction(ruleStage?.advanceFraction), let entrants = stage.entrantCount, entrants > 0 {
         limit = Int((Double(entrants * fraction.numerator) / Double(fraction.denominator)).rounded(.up))
@@ -1925,6 +1949,7 @@ func giriRuleStageResults(_ rule: GiriRule) -> [ResultStage] {
     rule.stages.map { item in
         var stage = ResultStage()
         stage.name = item.name
+        stage.ruleStageID = item.id
         stage.kind = item.stageKind
         stage.lineup = item.lineup
         stage.judging = item.judging

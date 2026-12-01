@@ -256,6 +256,8 @@ struct ResultStage: Codable, Equatable, Identifiable {
     var members: [String] = []
     /// 0.28：この段階を休んだ（欠員になった）メンバー。
     var absentMembers: [String] = []
+    /// 0.38：適用したルールのどの段階か（GiriRuleStage.id）。ない時は名前で探す（以前の版の記録）。
+    var ruleStageID: String? = nil
 }
 
 /// 0.14：段階の1周分（ブロック・対戦相手・お題ごとの点・ほかの人の点）。
@@ -306,7 +308,7 @@ extension ResultStage {
     private enum CodingKeys: String, CodingKey {
         case id, name, outcome, placement, memo, roundId, stageId, teamPlacement, individualPlacement, voterCount, points, maxPointsPerVoter
         case group, lineup, judging, opponents, entrantCount, advanceCount, scoring, borderScore, kind
-        case promptCount, votesPerPrompt, laps, advancedWith, members, absentMembers
+        case promptCount, votesPerPrompt, laps, advancedWith, members, absentMembers, ruleStageID
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -350,6 +352,7 @@ extension ResultStage {
         advancedWith = try c.decodeIfPresent([String].self, forKey: .advancedWith) ?? []
         members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
         absentMembers = try c.decodeIfPresent([String].self, forKey: .absentMembers) ?? []
+        ruleStageID = try c.decodeIfPresent(String.self, forKey: .ruleStageID).flatMap { $0.isEmpty ? nil : $0 }
 
         try validate()
     }
@@ -396,6 +399,7 @@ extension ResultStage {
         if !advancedWith.isEmpty { try c.encode(advancedWith, forKey: .advancedWith) }
         if !members.isEmpty { try c.encode(members, forKey: .members) }
         if !absentMembers.isEmpty { try c.encode(absentMembers, forKey: .absentMembers) }
+        try c.encodeIfPresent(ruleStageID, forKey: .ruleStageID)
     }
 }
 
@@ -1564,6 +1568,8 @@ struct GiriDocument: Codable, Equatable {
 struct GiriStageBoard: Codable, Equatable, Identifiable {
     var id: String
     var blocks: [GiriBoardBlock] = []
+    /// 0.38：前の段階の勝ち上がりから自動で組んだ時は "auto"（確かめるか直すと外す）。手で作った組み合わせは nil。
+    var origin: String? = nil
 }
 
 /// 0.25：1つのブロック（トーナメントは1試合）。勝ち上がった人を持つ。
@@ -1572,25 +1578,49 @@ struct GiriBoardBlock: Codable, Equatable, Identifiable {
     var name: String = ""
     var members: [String] = []
     var winners: [String] = []
+    /// 0.38：どの周（StageLap.id）の組か。nil は段階全体（1周目）の組。
+    var roundID: String? = nil
+    /// 0.38：出場者ごとの点・順位・結果（TournamentRecords.swift）。ない組は以前と同じくメンバーと勝ち上がりだけ。
+    var entries: [GiriBoardEntry] = []
 }
 
 extension GiriStageBoard {
-    private enum CodingKeys: String, CodingKey { case id, blocks }
+    private enum CodingKeys: String, CodingKey { case id, blocks, origin }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         blocks = try c.decodeIfPresent([GiriBoardBlock].self, forKey: .blocks) ?? []
+        origin = try c.decodeIfPresent(String.self, forKey: .origin).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(blocks, forKey: .blocks)
+        // 0.38：自動で組んだ印は付いている時だけ書く（以前の版の JSON の形を保つ）。
+        try c.encodeIfPresent(origin, forKey: .origin)
     }
 }
 
 extension GiriBoardBlock {
-    private enum CodingKeys: String, CodingKey { case id, name, members, winners }
+    private enum CodingKeys: String, CodingKey { case id, name, members, winners, roundID, entries }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
         winners = try c.decodeIfPresent([String].self, forKey: .winners) ?? []
+        roundID = try c.decodeIfPresent(String.self, forKey: .roundID).flatMap { $0.isEmpty ? nil : $0 }
+        entries = try c.decodeIfPresent([GiriBoardEntry].self, forKey: .entries) ?? []
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(members, forKey: .members)
+        try c.encode(winners, forKey: .winners)
+        // 0.38：周と点・結果は入れた時だけ書く。
+        try c.encodeIfPresent(roundID, forKey: .roundID)
+        if !entries.isEmpty { try c.encode(entries, forKey: .entries) }
     }
 }
 
