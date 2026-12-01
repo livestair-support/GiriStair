@@ -396,6 +396,13 @@ GiriStairのiPhone版は **Swift / SwiftUI**、Android版は既存のFlutter実�
 - 結果入力は、まだ何も入れていない大会で「分かっていることから入れる」（最終結果だけ・自分の結果・組み合わせ・全体）を上に出す。最終結果だけを選ぶと最終結果を上に出し、ほかは最初の段階・回か組み合わせを開く。どれから入れても同じ大会の記録になる。
 - 新しいロジックは `TournamentRecords.swift`（データの検査のコンパイル一覧に入れる）。
 
+## 監視用の回を保存しない（docs/architecture/04_competition_rules.md §8-1）
+
+- 通常サイトの日程から作った、まだ何もしていない回（`giriIsMonitoringCycle`：参加・見送り・興味あり・キャンセル・結果・日程の手直し・大会の結果がない回）は、`ensureCurrentSiteCycles` で作った時は監視用の回としてメモリの中だけに置く。ファイル・バックアップ（`exportBackup`）・同期（`accountSnapshot`）には書かない（`storedDocument`）。一覧のカード・通知・お題/回答は今までどおりメモリの中の記録を使う。
+- 参加・見送り・お題/回答を付ける・結果・会の画面での保存（`saveEvent`）をした回は保存する記録になる。日程から作り直す処理（`ensureCurrentSiteCycles` の中の `saveEvent`）では監視用のまま。
+- 開き直した時・バックアップを復元した時・同期で取り込んだ時は、保存していない回を日程から作り直す。以前の版で保存した中身のない回は残す。
+- 検査で保存した中身を比べる時は `store.savedDocument`（監視用の回を除いた文書）を使う。
+
 ## CI（0.34から）
 
 - `native-ios.yml`（PRが待つ確認、約3分）：データ・日程の回帰テスト（`data-checks`）とアプリのビルド（`native-iphone`、arm64のシミュレーター向けだけ）を2台で同時に回す。

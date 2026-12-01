@@ -16,6 +16,11 @@ final class GiriStore: ObservableObject {
     var onAccountDataChanged: (() -> Void)?
     private var originalData: Data?
     private var isWriting = false
+    /// 0.39：監視用の回（通常サイトの日程から作った、まだ何もしていない回）の ID。保存せず、一覧・通知・カレンダーにだけ使う。
+    /// 参加・見送り・興味あり・結果・お題/回答・日程の手直し・会の保存をすると、保存する記録になる（docs/architecture/04_competition_rules.md §8-1）。
+    private var monitoringEventIDs = Set<String>()
+    /// 0.39：ensureCurrentSiteCycles の間だけ、始める前からあった会の ID（この間に作った回を最初の書き込みから外すため）。
+    private var monitoringGenerationBefore: Set<String>?
 
     init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents", isDirectory: true)
@@ -64,7 +69,8 @@ final class GiriStore: ObservableObject {
         var next = document
         try change(&next)
         let accountDataChanged = accountDocument(next) != accountDocument(document)
-        let data = try GiriJSON.encode(next)
+        // 0.39：監視用の回は書かない（画面と通知のために、メモリの中の文書には残す）。
+        let data = try GiriJSON.encode(storedDocument(next))
         try persist(data)
         document = next
         if accountDataChanged { onAccountDataChanged?() }
@@ -84,9 +90,45 @@ final class GiriStore: ObservableObject {
         try data.write(to: fileURL, options: .atomic)
     }
 
+    /// 0.39：監視用の回か（日程から作った回で、参加・見送り・興味あり・キャンセル・結果・日程の手直しがなく、お題/回答もない）。
+    private func isMonitoringOnly(_ event: GiriEvent, referenced: Set<String>) -> Bool {
+        guard monitoringEventIDs.contains(event.id) || (monitoringGenerationBefore.map { !$0.contains(event.id) } ?? false) else { return false }
+        return giriIsMonitoringCycle(event) && !referenced.contains(event.id)
+    }
+
+    /// 0.39：ファイル・バックアップ・同期に書く文書（監視用の回を除く）。
+    private func storedDocument(_ source: GiriDocument) -> GiriDocument {
+        guard !monitoringEventIDs.isEmpty || monitoringGenerationBefore != nil else { return source }
+        let referenced = Set(source.notes.compactMap(\.eventId))
+        guard source.events.contains(where: { isMonitoringOnly($0, referenced: referenced) }) else { return source }
+        var result = source
+        result.events.removeAll { isMonitoringOnly($0, referenced: referenced) }
+        return result
+    }
+
+    /// 0.39：取り込んだ文書に、今の監視用の回のうち、同じサイトがあって同じ回の記録がないものを足す（保存はしない）。
+    private func carryingMonitoringEvents(into incoming: GiriDocument) -> GiriDocument {
+        guard !monitoringEventIDs.isEmpty else { return incoming }
+        let referenced = Set(document.notes.compactMap(\.eventId))
+        let siteIDs = Set(incoming.onlineSites.map(\.id))
+        let carried = document.events.filter { event in
+            guard isMonitoringOnly(event, referenced: referenced), let siteID = event.onlineSiteId, siteIDs.contains(siteID) else { return false }
+            return !incoming.events.contains { $0.id == event.id || ($0.onlineSiteId == siteID && $0.cycleKey == event.cycleKey) }
+        }
+        guard !carried.isEmpty else { return incoming }
+        var value = incoming
+        value.events += carried
+        return value
+    }
+
+    /// 0.39：ファイルに書く文書（監視用の回を除いた、バックアップ・同期と同じ中身）。
+    var savedDocument: GiriDocument { storedDocument(document) }
+    /// 0.39：保存しない監視用の回の数（検査・確認用）。
+    var monitoringEventCount: Int { document.events.count - savedDocument.events.count }
+
     /// These values describe this installation, so they do not participate in account comparisons.
     private func accountDocument(_ source: GiriDocument) -> GiriDocument {
-        var result = source
+        var result = storedDocument(source)
         result.lastBackupAt = nil
         result.preferences.onboardingCompleted = false
         result.preferences.hasShownInitialResultPrompt = false
@@ -109,9 +151,11 @@ final class GiriStore: ObservableObject {
         incoming.preferences.onboardingCompleted = preferences.onboardingCompleted
         incoming.preferences.hasShownInitialResultPrompt = preferences.hasShownInitialResultPrompt
         incoming.preferences.notificationsEnabled = preferences.notificationsEnabled
-        guard incoming != document else { return }
+        // 0.39：比べるのは保存する文書（監視用の回は同期に入れない）。
+        guard incoming != storedDocument(document) else { return }
         try persist(try GiriJSON.encode(incoming))
-        document = incoming
+        // 取り込んだ文書には監視用の回がないので、今の監視用の回を引き継ぐ（一覧・通知のため。保存はしない）。
+        document = carryingMonitoringEvents(into: incoming)
     }
 
     func deleteAllData(notifyAccount: Bool = true, removing additionalRecoveryFiles: [URL] = []) throws {
@@ -326,6 +370,8 @@ final class GiriStore: ObservableObject {
     func saveEvent(_ candidate: GiriEvent) throws {
         let event = Self.normalizedEvent(candidate)
         try event.validate()
+        // 0.39：画面から保存した監視用の回は、保存する記録にする（日程から作り直す時は監視用のまま）。
+        if monitoringGenerationBefore == nil { monitoringEventIDs.remove(event.id) }
         let names = referencedNames(event)
         // 0.36：ページ（ツイプラなど）で読んだ新しい人は、XのIDも入れる（次から表示名が変わっても同じ人にする）。
         var handles: [String: String] = [:]
@@ -949,6 +995,15 @@ final class GiriStore: ObservableObject {
         return event
     }
     func ensureCurrentSiteCycles(now: Date = Date()) throws {
+        // 0.39：ここで作った回は監視用の回として保存しない（参加・見送り・お題/回答などをした時に保存する）。
+        let before = Set(events.map(\.id))
+        monitoringGenerationBefore = before
+        defer {
+            for event in events where !before.contains(event.id) && event.onlineSiteId != nil { monitoringEventIDs.insert(event.id) }
+            let current = Set(events.map(\.id))
+            monitoringEventIDs.formIntersection(current)
+            monitoringGenerationBefore = nil
+        }
         for site in onlineSites where !site.isPaused {
             if site.cycleSettings != nil {
                 let descriptors = siteCycleDescriptors(site, around: now)
@@ -1355,7 +1410,8 @@ final class GiriStore: ObservableObject {
         site.cycleSettings = siteResumeSettings(site, firstDeadline: firstDeadline, cycleNumber: cycleNumber)
         try saveOnlineSite(site)
     }
-    func exportBackup() throws -> Data { guard loaded else { throw GiriDataError.notLoaded }; return try GiriJSON.encode(document) }
+    /// 0.39：バックアップにも監視用の回は入れない（開いた時に日程から作り直す）。
+    func exportBackup() throws -> Data { guard loaded else { throw GiriDataError.notLoaded }; return try GiriJSON.encode(storedDocument(document)) }
     func recordBackupExported() throws { try mutate { $0.lastBackupAt = Date() } }
     func restoreBackup(_ data: Data) throws {
         let restored = try GiriJSON.decode(data)
@@ -1367,7 +1423,8 @@ final class GiriStore: ObservableObject {
             try FileManager.default.copyItem(at: fileURL, to: recovery)
         }
         try persist(try GiriJSON.encode(restored))
-        document = restored; loaded = true; errorMessage = nil
+        // 0.39：復元した文書には監視用の回がないので、今の監視用の回を引き継ぐ（次に開いた時に日程から作り直す）。
+        document = carryingMonitoringEvents(into: restored); loaded = true; errorMessage = nil
         if accountDataChanged { onAccountDataChanged?() }
     }
     private static func upsert<T: Identifiable>(_ value: T, into values: inout [T]) where T.ID: Equatable {

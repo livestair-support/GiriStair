@@ -785,7 +785,64 @@ struct DomainRegression {
             let legacySite = try JSONDecoder().decode(OnlineSite.self, from: JSONSerialization.data(withJSONObject: legacySiteJSON))
             let legacyEvent = try JSONDecoder().decode(GiriEvent.self, from: JSONSerialization.data(withJSONObject: legacyEventJSON))
             try check(!legacySite.isPaused && legacySite.cycleSettings?.seasonNumber == nil && !legacyEvent.siteSkipped, "older sites and prompts decode as active, numbered by name and not skipped")
-            try check(try GiriJSON.decode(simpleStore.exportBackup()) == simpleStore.document, "skip, pause and season numbers roundtrip in schema one")
+            // 0.39：日程から作っただけの回はバックアップに入れない（比べるのは保存する文書）。
+            try check(try GiriJSON.decode(simpleStore.exportBackup()) == simpleStore.savedDocument, "skip, pause and season numbers roundtrip in schema one")
+        }
+
+        // 0.39 監視用の回（日程から作った、まだ何もしていない通常サイトの回）は保存しない。何かした回だけ保存する。
+        do {
+            let anchor = GiriDates.parse("2026-11-01T13:00:00Z") ?? Date()
+            func day(_ offset: Int) -> Date { addCalendarDays(anchor, offset) }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("GiriMonitoringCycles-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var site = OnlineSite(id: "monitor-site", name: "架空の週替わり", recurrence: .weekly)
+            site.submissionDays = 7; site.votingDays = 3
+            applySiteTiming(.withVoting, to: &site, intervalDays: 7)
+            site.cycleSettings?.anchorStart = day(-2)
+            let store = GiriStore(directory: directory)
+            try store.saveOnlineSite(site)
+            try store.ensureCurrentSiteCycles(now: day(0))
+            let generated = store.events.filter { $0.onlineSiteId == site.id }
+            try check(!generated.isEmpty && store.monitoringEventCount == generated.count, "the current rounds are shown but marked as monitoring only")
+            func storedEvents() -> [GiriEvent] { GiriStore(directory: directory).events.filter { $0.onlineSiteId == site.id } }
+            try check(storedEvents().isEmpty, "monitoring rounds are not written to the file")
+            let backup = try GiriJSON.decode(try store.exportBackup())
+            let account = try GiriJSON.decode(try store.accountSnapshot().data)
+            try check(backup.events.isEmpty && account.events.isEmpty, "monitoring rounds stay out of backups and sync")
+
+            // 作り直しても同じ回を重ねない。
+            try store.ensureCurrentSiteCycles(now: day(0))
+            try check(store.events.filter { $0.onlineSiteId == site.id }.count == generated.count, "regenerating keeps one record per round")
+
+            // 参加・見送り・お題/回答・会の保存をした回は保存する。
+            guard let stored = store.onlineSiteById(site.id) else { throw GiriDataError.invalid("Missing monitoring site") }
+            let descriptors = siteCycleDescriptors(stored, around: day(0)).sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) }
+            guard descriptors.count >= 2 else { throw GiriDataError.invalid("Missing monitoring rounds") }
+            let joined = try store.createSiteCycle(site.id, descriptor: descriptors[0], join: true, now: day(0))
+            let skipped = try store.setSiteCycleSkipped(site.id, descriptor: descriptors[1], event: nil, skipped: true)
+            try check(Set(storedEvents().map(\.id)) == Set([joined.id, skipped?.id].compactMap { $0 }), "joined and skipped rounds are written")
+            try store.setSiteCycleSkipped(site.id, descriptor: nil, event: skipped, skipped: false)
+            try check(storedEvents().contains { $0.id == skipped?.id && !$0.siteSkipped }, "undoing a skip keeps the touched record")
+            if let open = store.events.first(where: { $0.onlineSiteId == site.id && store.monitoringEventCount > 0 && $0.id != joined.id && $0.id != skipped?.id }) {
+                var note = ThoughtNote(); note.kind = .answers; note.eventId = open.id; note.prompt = "架空のお題"
+                try store.saveNote(note)
+                try check(storedEvents().contains { $0.id == open.id }, "a round with a prompt or answer is written")
+            }
+
+            // 開き直すと、保存していない回は日程から作り直す（保存した回はそのまま）。
+            let reopened = GiriStore(directory: directory)
+            try reopened.ensureCurrentSiteCycles(now: day(0))
+            let reopenedEvents = reopened.events.filter { $0.onlineSiteId == site.id }
+            try check(reopenedEvents.contains { $0.id == joined.id && $0.isActualParticipant }
+                      && Set(reopenedEvents.compactMap(\.cycleKey)).count == reopenedEvents.count, "reopening regenerates monitoring rounds without duplicating saved ones")
+
+            // 以前の版で保存した、中身のない回はそのまま残す。
+            var legacy = GiriEvent(title: "以前の監視用の回"); legacy.onlineSiteId = site.id; legacy.cycleKey = "legacy-key"; legacy.isParticipating = false
+            try reopened.saveEvent(legacy)
+            try reopened.ensureCurrentSiteCycles(now: day(0))
+            try check(storedEvents().contains { $0.id == legacy.id }, "an empty round saved by an older version is kept")
+            try check(giriIsMonitoringCycle(legacy) && !giriIsMonitoringCycle(joined), "only untouched site rounds count as monitoring")
         }
 
         // 0.10 tournaments: the registration's individual / team choice drives
