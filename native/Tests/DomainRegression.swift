@@ -3206,6 +3206,29 @@ struct DomainRegression {
             try check(hosted.organizer == oldName, "a group organizer keeps its name when a player is renamed")
         }
 
+        // 0.37：提出した回答が1つだけの回は、回の結果と回答の結果を同じにする。回答の結果があれば回の結果を入力済みとして扱う。
+        do {
+            var one = ThoughtNote(id: "single-round-note", title: "お題", kind: .answers); one.eventId = "single-event"; one.roundId = "round-1"
+            one.answerRecords = [AnswerRecord(text: "案", isSubmitted: false), AnswerRecord(text: "出した", isSubmitted: true, placement: 3, points: 40, voterCount: 100),
+                                 AnswerRecord(text: "ツボ", isSubmitted: true, answerer: "別の人")]
+            var other = ThoughtNote(id: "other-round-note", title: "別の回", kind: .answers); other.eventId = "single-event"; other.roundId = "round-2"
+            other.answerRecords = [AnswerRecord(text: "一", isSubmitted: true), AnswerRecord(text: "二", isSubmitted: true)]
+            let notes = [other, one]
+            let single = giriSingleSubmittedAnswer(in: notes, eventID: "single-event", roundID: "round-1")
+            try check(single.map { $0.note == 1 && $0.record == 1 } == true, "the only submitted own answer of a round is found, ignoring drafts and other people's answers")
+            try check(giriSingleSubmittedAnswer(in: notes, eventID: "single-event", roundID: "round-2") == nil
+                      && giriSingleSubmittedAnswer(in: notes, eventID: "other-event", roundID: "round-1") == nil,
+                      "rounds with several submitted answers or another event are not treated as one answer")
+            try check(giriRoundOwnAnswerResults(in: notes, eventID: "single-event", roundID: "round-1").map(\.text) == ["出した"]
+                      && giriRoundOwnAnswerResults(in: notes, eventID: "single-event", roundID: "round-2").isEmpty,
+                      "only submitted own answers with a rank or score count as a round's answer results")
+            var legacyRound = ThoughtNote(id: "legacy-round-note", title: "旧", kind: .answers); legacyRound.eventId = "single-event"
+            legacyRound.answerRecords = [AnswerRecord(text: "旧回答", isSubmitted: true, placement: 1)]
+            try check(giriSingleSubmittedAnswer(in: [legacyRound], eventID: "single-event", roundID: "legacy") != nil
+                      && giriRoundOwnAnswerResults(in: [legacyRound], eventID: "single-event", roundID: "legacy").count == 1,
+                      "an answer without a round belongs to the legacy single round")
+        }
+
         print("Native domain regressions passed: \(passed)")
     }
 }

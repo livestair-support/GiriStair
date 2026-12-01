@@ -1622,6 +1622,42 @@ struct GiriStageEditor: View {
         }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
     }
     private var isOnline: Bool { event.eventFormat.hasOnlineRounds && !event.effectiveRounds.isEmpty }
+    /// 0.37：提出した回答が1つだけのネットの回は、この回の順位・得点・投票人数とその回答の結果を同じにする（どちらに入れても両方に入る）。
+    private var singleAnswer: (note: Int, record: Int)? {
+        guard isOnline, !isStageWide, let roundID = stage.roundId else { return nil }
+        return giriSingleSubmittedAnswer(in: answerNotes, eventID: event.id, roundID: roundID)
+    }
+    private func roundMatchesAnswer(_ record: AnswerRecord) -> Bool {
+        record.placement == stage.placement && record.points == stage.points && record.voterCount == stage.voterCount
+            && record.maxPointsPerVoter == stage.maxPointsPerVoter
+    }
+    private func copyRoundToAnswer() {
+        guard let target = singleAnswer else { return }
+        var record = answerNotes[target.note].answerRecords[target.record]
+        guard !roundMatchesAnswer(record) else { return }
+        record.placement = stage.placement
+        record.points = stage.points
+        record.voterCount = stage.voterCount
+        record.maxPointsPerVoter = stage.maxPointsPerVoter
+        answerNotes[target.note].answerRecords[target.record] = record
+    }
+    private func copyAnswerToRound() {
+        guard let target = singleAnswer else { return }
+        let record = answerNotes[target.note].answerRecords[target.record]
+        guard !roundMatchesAnswer(record) else { return }
+        stage.placement = record.placement
+        stage.points = record.points
+        stage.voterCount = record.voterCount
+        stage.maxPointsPerVoter = record.maxPointsPerVoter
+    }
+    /// 開いた時は、片方だけに入っている時にもう片方へ入れる（両方に違う値がある以前の記録は、そのまま残す）。
+    private func fillRoundAndAnswer() {
+        guard let target = singleAnswer else { return }
+        let record = answerNotes[target.note].answerRecords[target.record]
+        let roundEmpty = stage.placement == nil && stage.points == nil && stage.voterCount == nil
+        let answerEmpty = record.placement == nil && record.points == nil && record.voterCount == nil
+        if roundEmpty && !answerEmpty { copyAnswerToRound() } else if answerEmpty && !roundEmpty { copyRoundToAnswer() }
+    }
     private var roundIDs: Set<String> {
         if let roundID = stage.roundId { return [roundID] }
         guard let stageID = stage.stageId else { return [] }
@@ -1689,6 +1725,12 @@ struct GiriStageEditor: View {
         }
         .appEditorFormStyle()
         .environment(\.defaultMinListRowHeight, 48)
+        .onAppear { fillRoundAndAnswer() }
+        .onChange(of: stage.placement) { _, _ in copyRoundToAnswer() }
+        .onChange(of: stage.points) { _, _ in copyRoundToAnswer() }
+        .onChange(of: stage.voterCount) { _, _ in copyRoundToAnswer() }
+        .onChange(of: stage.maxPointsPerVoter) { _, _ in copyRoundToAnswer() }
+        .onChange(of: answerNotes) { _, _ in copyAnswerToRound() }
         .navigationTitle(stage.name.isEmpty ? "段階" : stage.name)
         .navigationBarTitleDisplayMode(.inline)
         .giriNavigationBarStyle()
