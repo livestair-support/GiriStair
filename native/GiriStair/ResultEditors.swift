@@ -366,7 +366,8 @@ struct GiriResultEntry: View {
 
     /// 0.34：ルール（段階の形・勝ち抜け）。結果の段階とは同じ名前（「2回戦」と「予選2回戦」も）でつながる。
     private func ruleSection(_ event: GiriEvent) -> some View {
-        let rule = event.ruleID.flatMap { store.rule($0) }
+        // 0.37：この大会に適用した時のルール（ルール一覧の内容を後で直しても変わらない）。
+        let rule = store.appliedRule(for: event)
         return Section {
             AppCardSectionTitle(title: "ルール", systemImage: "list.bullet.rectangle", accentColor: AppSectionAccent.memo,
                                 infoTitle: "ルールについて",
@@ -380,7 +381,10 @@ struct GiriResultEntry: View {
             }
             if let rule {
                 Text(giriRuleFlowSummary(rule)).font(.caption).foregroundStyle(.secondary)
-                NavigationLink("ルールを見る・直す") { GiriRuleEditor(rule: rule) }.tint(accentActionColor)
+                // 直すのはルール一覧のルール（なければこの大会の写し）。保存すると、この大会は直した内容になる。
+                NavigationLink("ルールを見る・直す") {
+                    GiriRuleEditor(rule: store.rule(rule.id) ?? rule, contextEventID: event.id) { saved in refreshAppliedRule(saved) }
+                }.tint(accentActionColor)
             }
             if let pendingRule {
                 VStack(alignment: .leading, spacing: 3) {
@@ -434,11 +438,20 @@ struct GiriResultEntry: View {
         }.appSectionCardStyle(accentColor: AppSectionAccent.scan)
     }
 
+    /// この大会から直したルールの内容を、この大会の写しにする（段階・日程は作り直さない）。
+    private func refreshAppliedRule(_ rule: GiriRule) {
+        guard var current = event,
+              current.ruleID == rule.id || (current.ruleID == nil && current.appliedRule?.id == rule.id) else { return }
+        current.ruleID = rule.id
+        current.appliedRule = rule
+        store.run { try store.saveEvent(current) }
+    }
+
     /// 0.34：大会のルールを選び直す（すぐ保存する）。段階の形式などは、同じ段階の空欄に入れる。
     private func setRule(_ id: String?, saved: GiriRule? = nil) {
         guard var current = event else { return }
         let rule = id.flatMap { saved ?? store.rule($0) }
-        if let rule { giriApplyRule(rule, to: &current) } else { current.ruleID = nil }
+        if let rule { giriApplyRule(rule, to: &current) } else { current.ruleID = nil; current.appliedRule = nil }
         store.run {
             try store.saveEvent(current)
             if let rule { alignStages(with: rule) }
@@ -776,7 +789,7 @@ struct GiriResultEntry: View {
         guard let event, event.isSelfPlayer, loaded, result.stages != originalResult.stages else { return }
         if event.eventFormat.hasOnlineRounds { syncSingleRoundStages() }
         // 0.32：ルールの勝ち抜け（上位半数など）と順位・出場人数から、通過・敗退を入れる。
-        let rule = event.ruleID.flatMap { store.rule($0) }
+        let rule = store.appliedRule(for: event)
         for index in result.stages.indices {
             let stage = result.stages[index]
             guard stage.outcome == .unrecorded || autoOutcomeIDs.contains(stage.id) else { continue }
@@ -1295,7 +1308,7 @@ struct GiriResultEntry: View {
         addRoundStages(event)
         // 0.33：生大喜利などは、段階がまだない時だけ、大会のルールの最初の段階を出す（記録を入れるまで保存しない）。
         // 先の段階は通過した時に足す（勝ち進んでいない段階は出さない）。
-        if !event.eventFormat.hasOnlineRounds, result.stages.isEmpty, let rule = event.ruleID.flatMap({ store.rule($0) }),
+        if !event.eventFormat.hasOnlineRounds, result.stages.isEmpty, let rule = store.appliedRule(for: event),
            var first = giriAddingRuleStages(rule, to: []).first {
             first.laps = giriNormalizedLaps(first, lapCount: 1)
             result.stages = [first]
@@ -1419,7 +1432,7 @@ struct GiriResultEntry: View {
             // 0.31：記事のルールをルール一覧に登録して、この大会のルールにする（ルールを選んでいない時だけ）。
             if let rule = pendingRule {
                 try store.saveRule(rule)
-                if event.ruleID == nil { event.ruleID = rule.id }
+                if event.ruleID == nil { event.ruleID = rule.id; event.appliedRule = rule }
             }
             try store.saveResult(event: event, notes: notes)
             navigation.markResultEntry(eventID, unsaved: false)
@@ -1501,14 +1514,14 @@ struct GiriResultEntry: View {
         guard let advanced = wide.last(where: { stage in
             stage.outcome == .advanced && originalResult.stages.first(where: { $0.id == stage.id })?.outcome != .advanced
         }), advanced.id == wide.last?.id, advanced.effectiveKind != .final else { return nil }
-        let candidates = giriNextStageCandidates(after: advanced.name, rule: event.ruleID.flatMap { store.rule($0) },
+        let candidates = giriNextStageCandidates(after: advanced.name, rule: store.appliedRule(for: event),
                                                  existing: wide.map(\.name), live: true)
         return GiriNextStageQuestion(online: false, fallbackName: giriEditorNextStage(advanced.name, live: true), candidates: candidates)
     }
 
     /// 0.33：ネットの次の段階（1回目に全N回を入れた段階は同じ段階の次の回）。段階は候補から選ぶ。
     private func onlineNextQuestion(_ event: GiriEvent, allowSameStage: Bool = true) -> GiriNextStageQuestion {
-        giriOnlineNextStageQuestion(event, rule: event.ruleID.flatMap { store.rule($0) }, allowSameStage: allowSameStage)
+        giriOnlineNextStageQuestion(event, rule: store.appliedRule(for: event), allowSameStage: allowSameStage)
     }
 
     /// 0.31：次の段階を足して開く。ネットは日程を自動で入れた次の回の入力（確認して保存する）、生大喜利は結果の一覧に足して開く。
@@ -1520,7 +1533,7 @@ struct GiriResultEntry: View {
             else { nextDraft = GiriRoundDraftAction.nextStage }
             return
         }
-        let rule = event?.ruleID.flatMap { store.rule($0) }
+        let rule = event.flatMap { store.appliedRule(for: $0) }
         let chosen = name ?? question.fallbackName
         // ルールにある段階は、形式・審査方法・お題の数・勝ち抜けも入れる。
         let chosenKey = playerSearchKey(chosen)
@@ -1753,7 +1766,7 @@ struct GiriStageEditor: View {
 
     /// 0.32：大会のルールのこの段階の勝ち抜け（上位半数など）。
     private var ruleAdvanceText: String? {
-        guard stage.effectiveKind != .final, let rule = event.ruleID.flatMap({ store.rule($0) }),
+        guard stage.effectiveKind != .final, let rule = store.appliedRule(for: event),
               let ruleStage = giriRuleStage(for: stage.name, in: rule) else { return nil }
         return ruleStage.advanceText
     }
@@ -2140,7 +2153,7 @@ struct GiriCycleResultEditor: View {
                 Toggle("次の回からもこのブロック", isOn: $keepBlock).tint(AppSectionAccent.ticket)
             }
             // 0.28：タッグ部門のあるサイトは、この回の相手（空はシングル）を直せる。
-            if let site, site.currentRuleID.flatMap({ store.rule($0) })?.tagDivision != nil || !tagPartner.isEmpty {
+            if let site, store.currentAppliedRule(for: site)?.tagDivision != nil || !tagPartner.isEmpty {
                 GiriPlayerSuggestionField(title: "タッグの相手", text: $tagPartner, showsLabel: true, textAlignment: .trailing)
                     .id(site.id)
             }

@@ -144,8 +144,12 @@ struct GiriRuleEditor: View {
     @State private var readSummary: String?
     private let isNew: Bool
     private let onSaved: ((GiriRule) -> Void)?
+    /// 0.37：大会の画面から直した時の大会（その大会は直した内容になるので、反映するかを聞く数に入れない）。
+    private let contextEventID: String?
+    /// 0.37：使っているほかの大会・シーズンにも反映するかを聞いている保存する内容。
+    @State private var pendingSave: GiriRule?
 
-    init(rule: GiriRule, isNew: Bool = false, onSaved: ((GiriRule) -> Void)? = nil) {
+    init(rule: GiriRule, isNew: Bool = false, contextEventID: String? = nil, onSaved: ((GiriRule) -> Void)? = nil) {
         // リーグの決まりは名前と同じ順で持つ（テンプレートなど名前だけのリーグも直せるようにする）。
         var value = rule
         if value.leagueDetails.map(\.name) != value.leagues || (value.tagDivision.map { $0.leagueDetails.map(\.name) != value.leagues } ?? false) {
@@ -154,6 +158,7 @@ struct GiriRuleEditor: View {
         _draft = State(initialValue: value)
         _original = State(initialValue: value)
         self.isNew = isNew
+        self.contextEventID = contextEventID
         self.onSaved = onSaved
     }
 
@@ -201,6 +206,13 @@ struct GiriRuleEditor: View {
         .giriDeleteAlert("ルールを削除しますか？", isPresented: $deleting,
                          message: "「\(draft.displayName)」を削除します。このルールを選んでいたシーズン・大会の日程や結果はそのまま残ります。") {
             store.run { try store.deleteRule(draft.id); playLiveStairDeleteFeedback(); dismiss() }
+        }
+        .alert("使っている大会・シーズンにも反映しますか？", isPresented: Binding(get: { pendingSave != nil }, set: { if !$0 { pendingSave = nil } })) {
+            Button("反映する") { if let value = pendingSave { commit(value, reflectingToUsers: true) } }
+            Button("これから使う分だけ") { if let value = pendingSave { commit(value, reflectingToUsers: false) } }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("このルールを使っている大会・シーズンが\(pendingSave.map { store.ruleUsageCount($0.id, excludingEventID: contextEventID) } ?? 0)件あります。反映しない時は、直す前のルールのまま残ります。")
         }
         .alert("読み取りました", isPresented: Binding(get: { readSummary != nil }, set: { if !$0 { readSummary = nil } })) {
             Button("OK", role: .cancel) {}
@@ -809,9 +821,20 @@ struct GiriRuleEditor: View {
     }
 
     private func save() {
+        let value = normalized(draft)
+        // 0.37：内容を直したルールを、ほかの大会・シーズンが使っている時は、反映するかを聞く。
+        if !isNew, let stored = store.rule(value.id), !giriRuleContentEquals(stored, value),
+           store.ruleUsageCount(value.id, excludingEventID: contextEventID) > 0 {
+            pendingSave = value
+            return
+        }
+        commit(value, reflectingToUsers: false)
+    }
+
+    private func commit(_ value: GiriRule, reflectingToUsers: Bool) {
+        pendingSave = nil
         store.run {
-            let value = normalized(draft)
-            try store.saveRule(value)
+            try store.saveRule(value, reflectingToUsers: reflectingToUsers)
             playLiveStairSaveFeedback()
             onSaved?(store.rule(value.id) ?? value)
             original = value
