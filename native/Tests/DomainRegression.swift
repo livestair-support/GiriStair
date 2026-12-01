@@ -2138,6 +2138,60 @@ struct DomainRegression {
             try check((try? badRule.validate()) == nil, "an advance condition needs at least one person")
         }
 
+        // 0.39 作題・提供・回答の集計（期間は作った日・使った日・提供日・回の締切。1つのお題を何度使っても作ったお題は1）。
+        do {
+            let base = GiriDates.parse("2026-11-10T12:00:00Z") ?? Date()
+            func day(_ offset: Int) -> Date { addCalendarDays(base, offset) }
+            let november = GiriAnalyticsPeriod(year: Calendar.current.component(.year, from: base), month: Calendar.current.component(.month, from: base))
+            var hostedMeeting = GiriEvent(id: "analytics-meeting", title: "架空の主催会"); hostedMeeting.eventFormat = .live; hostedMeeting.eventDate = day(5)
+            var promptA = ThoughtNote(id: "analytics-a", title: "お題A", kind: .prompts); promptA.createdAt = day(0)
+            promptA.draftState = GiriPromptDraftState.complete.rawValue; promptA.isStarred = true; promptA.promptTags = ["季節"]
+            promptA.answerRecords = [AnswerRecord(id: "expected-1", text: "想定1"), AnswerRecord(id: "expected-2", text: "想定2"), AnswerRecord(id: "theirs", text: "他人", answerer: "だれか")]
+            var atMeeting = GiriPromptUse(); atMeeting.id = "use-meeting"; atMeeting.state = GiriPromptUseState.used.rawValue; atMeeting.eventID = hostedMeeting.id
+            atMeeting.actualPlayers = ["はる"]
+            var later = GiriPromptUse(); later.id = "use-later"; later.state = GiriPromptUseState.used.rawValue; later.date = day(30)
+            var plan = GiriPromptUse(); plan.id = "use-plan"; plan.state = GiriPromptUseState.planned.rawValue
+            promptA.uses = [atMeeting, later, plan]
+            var adopted = GiriPromptProvision(); adopted.id = "prov-adopted"; adopted.recipientName = "架空の大会"; adopted.providedAt = day(1)
+            adopted.adoption = GiriPromptAdoption.adopted.rawValue; adopted.usage = GiriPromptProvisionUsage.used.rawValue
+            var undated = GiriPromptProvision(); undated.id = "prov-undated"; undated.recipientName = "架空の会"
+            promptA.provisions = [adopted, undated]
+            var promptB = ThoughtNote(id: "analytics-b", title: "お題B", kind: .prompts); promptB.createdAt = day(-30); promptB.used = true
+            var promptC = ThoughtNote(id: "analytics-c", title: "お題C", kind: .prompts); promptC.createdAt = day(2)
+            let prompts = [promptA, promptB, promptC]
+
+            let month = giriPromptActivity(prompts, events: [hostedMeeting], period: november)
+            try check(month.created.noteIDs == ["analytics-a", "analytics-c"] && month.completed.count == 1 && month.unsetState.noteIDs == ["analytics-c"]
+                      && month.starred.count == 1 && month.unused.noteIDs == ["analytics-c"] && month.planned.count == 1, "prompts made in the month and their states")
+            try check(month.uses.count == 1 && month.usedPrompts.noteIDs == ["analytics-a"] && month.legacyUsedOnly.count == 0, "only uses dated in the month are counted")
+            try check(month.provisions.count == 1 && month.adopted.count == 1 && month.adoptionKnown == 1 && month.adoptionRate == 1
+                      && month.usedByRecipients.count == 1 && month.recipients.map(\.name) == ["架空の大会"], "provisions are counted by the day they were given")
+            try check(month.expectedAnswers.count == 2 && month.averageDaysToFirstUse == 5 && month.players.map(\.name) == ["はる"]
+                      && month.tags.map(\.name) == ["季節"], "expected answers, days to first use, players and tags")
+
+            let all = giriPromptActivity(prompts, events: [hostedMeeting], period: GiriAnalyticsPeriod())
+            try check(all.created.count == 3 && all.uses.count == 2 && all.usedPrompts.count == 2 && all.legacyUsedOnly.noteIDs == ["analytics-b"]
+                      && all.provisions.count == 2 && all.adoptionKnown == 1, "one prompt used twice is one used prompt and two uses; an old mark is counted apart")
+
+            // 回答：形式・期間（回の締切）で分け、自分の案・提出・×・他人を分ける。
+            var site = GiriEvent(id: "analytics-site", title: "架空のサイト"); site.eventFormat = .onlineLong
+            var round = EventRound(); round.id = "analytics-round"; round.submissionStart = day(3); round.submissionEnd = day(7); round.votingEnd = day(10)
+            site.rounds = [round]
+            var answered = ThoughtNote(id: "analytics-answer", title: "回答", kind: .answers); answered.eventId = site.id; answered.roundId = round.id; answered.createdAt = day(-60)
+            answered.answerRecords = [AnswerRecord(id: "a1", text: "案1", isSubmitted: true, points: 12, voterCount: 10), AnswerRecord(id: "a2", text: "案2", mark: "×"),
+                                      AnswerRecord(id: "a3", text: " "), AnswerRecord(id: "a4", text: "ほかの人の案", answerer: "ほか")]
+            var standalone = ThoughtNote(id: "analytics-standalone", title: "生の回答", kind: .answers); standalone.createdAt = day(3)
+            standalone.answerRecords = [AnswerRecord(id: "s1", text: "生の案")]
+            let notes = [answered, standalone]
+            let online = giriAnswerActivity(notes, events: [site], period: november, format: .onlineLong)
+            try check(online.thoughtPrompts.count == 1 && online.drafts.count == 2 && online.submitted.count == 1 && online.crossed.count == 1
+                      && online.withResult.count == 1 && online.others.count == 1 && online.averageDrafts == 2, "answers are counted by the round deadline and split by kind")
+            let live = giriAnswerActivity(notes, events: [site], period: november, format: .live)
+            try check(live.drafts.noteIDs == ["analytics-standalone"] && live.submitted.count == 0, "answers without a meeting follow their own format and creation day")
+            let october = giriAnswerActivity(notes, events: [site], period: GiriAnalyticsPeriod(year: november.year, month: november.month - 1), format: .onlineLong)
+            try check(october.drafts.count == 0, "an answer is not counted by when the note was made when its round has a deadline")
+        }
+
         // 0.25.1 the same person in both the participants and interested columns stays a participant.
         do {
             func cell(_ text: String, column: Int, row: Int) -> GiriOCRLine {

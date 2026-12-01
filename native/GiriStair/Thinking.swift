@@ -1143,7 +1143,8 @@ private struct GiriThoughtNotePage: View {
     }
 }
 
-private struct GiriThoughtCard: View {
+/// 0.39：集計の元のお題/回答の一覧でも使う。
+struct GiriThoughtCard: View {
     let note: ThoughtNote
     let event: GiriEvent?
     var number: Int? = nil

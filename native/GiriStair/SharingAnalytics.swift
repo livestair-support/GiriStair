@@ -88,3 +88,185 @@ func giriMeetingRecords(_ events: [GiriEvent]) -> [GiriEvent] {
     }
     return meetings
 }
+
+// MARK: - 0.39 作題・提供・回答の集計（docs/architecture/06_analytics.md §4・§5-5・§5-6）
+
+/// 集計の期間（年・月。0 はすべて）。日付の分からない記録は、全期間の時だけ数える。
+struct GiriAnalyticsPeriod: Equatable {
+    var year = 0
+    var month = 0
+    var isAll: Bool { year == 0 && month == 0 }
+    func contains(_ date: Date?) -> Bool {
+        if isAll { return true }
+        guard let date else { return false }
+        let calendar = Calendar.current
+        if year != 0 && calendar.component(.year, from: date) != year { return false }
+        if month != 0 && calendar.component(.month, from: date) != month { return false }
+        return true
+    }
+}
+
+/// 件数と、元になったお題/回答の ID（数値を押すとその一覧を開く）。使用・提供・回答は 1 つのお題で何件も数える。
+struct GiriNoteCount: Equatable {
+    var count = 0
+    var noteIDs: [String] = []
+    mutating func add(_ id: String, times: Int = 1) {
+        guard times > 0 else { return }
+        count += times
+        if !noteIDs.contains(id) { noteIDs.append(id) }
+    }
+}
+
+/// 名前ごとの件数（種類・タグ・提供先・出題した相手）。
+struct GiriNamedNoteCount: Equatable, Identifiable {
+    var name: String
+    var value = GiriNoteCount()
+    var id: String { name }
+}
+
+private func giriRanked(_ items: [String: GiriNoteCount]) -> [GiriNamedNoteCount] {
+    items.map { GiriNamedNoteCount(name: $0.key, value: $0.value) }
+        .sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.name < $1.name }
+}
+
+/// 作題・提供の集計。作ったお題は作成日、使用は使った日、提供は提供日で期間に入れる。
+struct GiriPromptActivity: Equatable {
+    /// 期間内に作った自分のお題と、その今の状態。
+    var created = GiriNoteCount()
+    var completed = GiriNoteCount()
+    var unsetState = GiriNoteCount()
+    var starred = GiriNoteCount()
+    var unused = GiriNoteCount()
+    var planned = GiriNoteCount()
+    /// 期間内に使ったお題（全期間の時は以前の「使用済み」の印だけのお題も）と、延べ使用回数。
+    var usedPrompts = GiriNoteCount()
+    var uses = GiriNoteCount()
+    /// 回数の分からない以前の「使用済み」の印だけのお題（全期間の時だけ）。
+    var legacyUsedOnly = GiriNoteCount()
+    /// 日付の分からない使用（期間を選んだ時は数えない）。
+    var undatedUses = 0
+    var providedPrompts = GiriNoteCount()
+    var provisions = GiriNoteCount()
+    var adopted = GiriNoteCount()
+    /// 採用か不採用が分かっている提供（採用率の分母。未確認は入れない）。
+    var adoptionKnown = 0
+    /// 提供先で使われたお題。
+    var usedByRecipients = GiriNoteCount()
+    /// 自分のお題に付けた想定回答。
+    var expectedAnswers = GiriNoteCount()
+    var styles: [GiriNamedNoteCount] = []
+    var tags: [GiriNamedNoteCount] = []
+    var recipients: [GiriNamedNoteCount] = []
+    /// 実際に出題した相手（使用の actualPlayers）。
+    var players: [GiriNamedNoteCount] = []
+    /// 作ってから初めて使うまでの平均日数（使った日が分かるお題だけ）。
+    var averageDaysToFirstUse: Double? = nil
+    var adoptionRate: Double? { adoptionKnown > 0 ? Double(adopted.count) / Double(adoptionKnown) : nil }
+}
+
+func giriPromptActivity(_ notes: [ThoughtNote], events: [GiriEvent], period: GiriAnalyticsPeriod) -> GiriPromptActivity {
+    var value = GiriPromptActivity()
+    var styles: [String: GiriNoteCount] = [:], tags: [String: GiriNoteCount] = [:]
+    var recipients: [String: GiriNoteCount] = [:], players: [String: GiriNoteCount] = [:]
+    var firstUseDays: [Double] = []
+    for note in notes where note.isOwnPrompt {
+        if period.contains(note.createdAt) {
+            value.created.add(note.id)
+            switch note.promptDraftState {
+            case .complete?: value.completed.add(note.id)
+            case nil: value.unsetState.add(note.id)
+            default: break
+            }
+            if note.isStarred { value.starred.add(note.id) }
+            if !note.isPromptUsed { value.unused.add(note.id) }
+            if note.isPromptPlanned { value.planned.add(note.id) }
+            styles[note.effectivePromptStyle.title, default: GiriNoteCount()].add(note.id)
+            for tag in note.promptTags { tags[tag, default: GiriNoteCount()].add(note.id) }
+            let expected = note.ownAnswerRecords.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+            value.expectedAnswers.add(note.id, times: expected)
+            let dates = note.usedPromptUses.compactMap { giriPromptUseDate($0, events: events) }
+            if let first = dates.min(), first >= note.createdAt { firstUseDays.append(first.timeIntervalSince(note.createdAt) / 86400) }
+        }
+        var usedInPeriod = 0
+        for use in note.usedPromptUses {
+            let date = giriPromptUseDate(use, events: events)
+            if date == nil { value.undatedUses += 1 }
+            guard period.contains(date) else { continue }
+            usedInPeriod += 1
+            for name in use.actualPlayers.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !name.isEmpty {
+                players[name, default: GiriNoteCount()].add(note.id)
+            }
+        }
+        value.uses.add(note.id, times: usedInPeriod)
+        if usedInPeriod > 0 { value.usedPrompts.add(note.id) }
+        if period.isAll && note.hasLegacyUseOnly {
+            value.legacyUsedOnly.add(note.id)
+            value.usedPrompts.add(note.id)
+        }
+        let provided = note.provisions.filter { period.contains($0.providedAt) }
+        if !provided.isEmpty { value.providedPrompts.add(note.id) }
+        value.provisions.add(note.id, times: provided.count)
+        value.adopted.add(note.id, times: provided.filter { $0.adoptionState == .adopted }.count)
+        value.adoptionKnown += provided.filter { $0.adoptionState != .unknown }.count
+        if provided.contains(where: { $0.usageState == .used }) { value.usedByRecipients.add(note.id) }
+        for provision in provided {
+            let name = [provision.recipientName, provision.organizer].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "提供先未設定"
+            recipients[name, default: GiriNoteCount()].add(note.id)
+        }
+    }
+    if !period.isAll { value.undatedUses = 0 }
+    value.styles = giriRanked(styles)
+    value.tags = giriRanked(tags)
+    value.recipients = giriRanked(recipients)
+    value.players = giriRanked(players)
+    value.averageDaysToFirstUse = firstUseDays.isEmpty ? nil : firstUseDays.reduce(0, +) / Double(firstUseDays.count)
+    return value
+}
+
+/// 回答の集計（会・サイトのお題への回答。自分の案・提出・チーム・他人の回答を分ける）。
+/// 期間は、その回の締切（なければ会の日付、なければ作成日）で入れる。形式を選んだ時は、その形式の会の回答だけ。
+struct GiriAnswerActivity: Equatable {
+    /// 自分の回答（案を含む）があるお題。
+    var thoughtPrompts = GiriNoteCount()
+    var drafts = GiriNoteCount()
+    var submitted = GiriNoteCount()
+    /// 「×」の印を付けた案。
+    var crossed = GiriNoteCount()
+    /// 結果（順位・得点など）を入れた提出回答。
+    var withResult = GiriNoteCount()
+    /// チーム戦で出した回答と、その中で原案が自分の回答。
+    var teamAnswers = GiriNoteCount()
+    var selfDrafted = GiriNoteCount()
+    /// 記録した他人の回答（ツボ・チームの人の回答）。
+    var others = GiriNoteCount()
+    var averageDrafts: Double? { thoughtPrompts.count > 0 ? Double(drafts.count) / Double(thoughtPrompts.count) : nil }
+}
+
+/// 回答の日付：その回の締切 → 会の集計の日付 → お題を作った日。
+func giriAnswerAnalyticsDate(_ note: ThoughtNote, events: [GiriEvent]) -> Date {
+    guard let event = note.eventId.flatMap({ id in events.first { $0.id == id } }) else { return note.createdAt }
+    if let roundID = note.roundId, let round = event.effectiveRounds.first(where: { $0.id == roundID }),
+       let deadline = round.votingEnd ?? round.submissionEnd ?? round.submissionStart {
+        return deadline
+    }
+    return giriAnalyticsDate(event) ?? note.createdAt
+}
+
+func giriAnswerActivity(_ notes: [ThoughtNote], events: [GiriEvent], period: GiriAnalyticsPeriod, format: EventFormat? = nil) -> GiriAnswerActivity {
+    var value = GiriAnswerActivity()
+    for note in notes where note.kind == .answers {
+        let event = note.eventId.flatMap { id in events.first { $0.id == id } }
+        if let format, note.effectiveFormat(event: event) != format { continue }
+        guard period.contains(giriAnswerAnalyticsDate(note, events: events)) else { continue }
+        let own = note.ownAnswerRecords.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !own.isEmpty { value.thoughtPrompts.add(note.id) }
+        value.drafts.add(note.id, times: own.count)
+        value.submitted.add(note.id, times: own.filter(\.isSubmitted).count)
+        value.crossed.add(note.id, times: own.filter { $0.mark.contains("×") || $0.mark.contains("✕") }.count)
+        value.withResult.add(note.id, times: own.filter { $0.isSubmitted && $0.hasResult }.count)
+        value.teamAnswers.add(note.id, times: own.filter(\.isTeamAnswer).count)
+        value.selfDrafted.add(note.id, times: own.filter { $0.isTeamAnswer && $0.countsForSelf }.count)
+        value.others.add(note.id, times: note.otherAnswerRecords.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count)
+    }
+    return value
+}

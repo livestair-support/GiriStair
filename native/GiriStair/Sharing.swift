@@ -28,6 +28,8 @@ private func giriSiteName(_ event: GiriEvent, sites: [OnlineSite]) -> String {
 private enum GiriStatisticsPage: String, CaseIterable, Identifiable {
     case participation = "自分の参加"
     case people = "会場・参加した人"
+    /// 0.39：作題・提供・回答。
+    case prompts = "お題・回答"
     var id: String { rawValue }
 }
 
@@ -63,7 +65,11 @@ struct GiriStatisticsView: View {
     var body: some View {
         List {
             filterSection
-            if page == .participation { participationSections } else { peopleSections }
+            switch page {
+            case .participation: participationSections
+            case .people: peopleSections
+            case .prompts: promptSections
+            }
         }
         .appIndexListStyle().giriNavigationBarStyle().navigationTitle("集計").navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -87,6 +93,109 @@ struct GiriStatisticsView: View {
             Picker("月", selection: $month) { Text("すべて").tag(0); ForEach(1...12, id: \.self) { Text("\($0)月").tag($0) } }.pickerStyle(.menu).tint(.primary)
             Picker("会の種類", selection: $meeting) { Text("すべて").tag("all"); Text("通常").tag("casual"); Text("大会").tag("tournament"); Text("企画").tag("project"); Text("組手").tag("kumite"); Text("ライブ").tag("show") }.pickerStyle(.menu).tint(.primary)
         }.appSectionCardStyle(accentColor: accent)
+    }
+
+    // MARK: 0.39 作題・提供・回答（docs/architecture/06_analytics.md §5-5・§5-6）
+
+    @ViewBuilder private var promptSections: some View {
+        let period = GiriAnalyticsPeriod(year: year, month: month)
+        let prompts = giriPromptActivity(store.notes, events: store.events, period: period)
+        let answers = giriAnswerActivity(store.notes, events: store.events, period: period, format: selectedFormat)
+        promptMakingSection(prompts)
+        promptUseSection(prompts, period: period)
+        provisionSection(prompts)
+        if !prompts.styles.isEmpty || !prompts.tags.isEmpty { promptKindSection(prompts) }
+        answerSection(answers)
+    }
+
+    private func promptMakingSection(_ prompts: GiriPromptActivity) -> some View {
+        Section {
+            AppCardSectionTitle(title: "作題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo,
+                                infoTitle: "作題の数え方",
+                                infoMessage: "期間は作った日で入れます。状態は今の状態です。")
+                .listRowSeparator(.hidden)
+            noteCountRow("作ったお題", prompts.created)
+            noteCountRow("完成", prompts.completed)
+            if prompts.unsetState.count > 0 { noteCountRow("完成状態が未設定", prompts.unsetState) }
+            noteCountRow("優先（スター）", prompts.starred)
+            noteCountRow("未使用", prompts.unused)
+            noteCountRow("使用予定", prompts.planned)
+            noteCountRow("想定回答", prompts.expectedAnswers)
+            if let days = prompts.averageDaysToFirstUse {
+                LabeledContent("初めて使うまで", value: "平均" + days.formatted(.number.precision(.fractionLength(0...1))) + "日")
+            }
+        }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+    }
+
+    private func promptUseSection(_ prompts: GiriPromptActivity, period: GiriAnalyticsPeriod) -> some View {
+        Section {
+            AppCardSectionTitle(title: "使用", systemImage: "checkmark.seal", accentColor: AppSectionAccent.live,
+                                infoTitle: "使用の数え方",
+                                infoMessage: "1つのお題を3回使うと、使ったお題は1、延べ使用回数は3です。日付の分からない使用と、以前の「使用済み」の印だけのお題（回数に入れない）は全期間だけで数えます。")
+                .listRowSeparator(.hidden)
+            noteCountRow("使ったお題", prompts.usedPrompts)
+            noteCountRow("延べ使用回数", prompts.uses, unit: "回")
+            if prompts.legacyUsedOnly.count > 0 { noteCountRow("使用済みの印だけ", prompts.legacyUsedOnly) }
+            if period.isAll && prompts.undatedUses > 0 { LabeledContent("日付の分からない使用", value: "\(prompts.undatedUses)回") }
+            ForEach(prompts.players.prefix(5)) { item in noteCountRow(item.name, item.value, unit: "回") }
+        }.appSectionCardStyle(accentColor: AppSectionAccent.live)
+    }
+
+    private func provisionSection(_ prompts: GiriPromptActivity) -> some View {
+        Section {
+            AppCardSectionTitle(title: "提供", systemImage: "paperplane", accentColor: AppSectionAccent.ticket,
+                                infoTitle: "提供の数え方",
+                                infoMessage: "期間は提供した日で入れます。採用率は、採用か不採用が分かっている提供だけで出します（未確認は入れません）。")
+                .listRowSeparator(.hidden)
+            noteCountRow("提供したお題", prompts.providedPrompts)
+            noteCountRow("延べ提供", prompts.provisions, unit: "回")
+            noteCountRow("採用", prompts.adopted, unit: "回")
+            LabeledContent("採用率", value: prompts.adoptionRate.map { "\(Int(($0 * 100).rounded()))%（\(prompts.adoptionKnown)回中）" } ?? "－")
+            noteCountRow("提供先で使われたお題", prompts.usedByRecipients)
+            ForEach(prompts.recipients.prefix(5)) { item in noteCountRow(item.name, item.value, unit: "回") }
+        }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
+    }
+
+    private func promptKindSection(_ prompts: GiriPromptActivity) -> some View {
+        Section {
+            AppCardSectionTitle(title: "種類・タグ", systemImage: "tag", accentColor: AppSectionAccent.artist)
+                .listRowSeparator(.hidden)
+            ForEach(prompts.styles) { item in noteCountRow(item.name, item.value) }
+            ForEach(prompts.tags.prefix(10)) { item in noteCountRow("#" + item.name, item.value) }
+        }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
+    }
+
+    private func answerSection(_ answers: GiriAnswerActivity) -> some View {
+        Section {
+            AppCardSectionTitle(title: "回答（" + selectedFormat.title + "）", systemImage: "text.bubble", accentColor: AppSectionAccent.song,
+                                infoTitle: "回答の数え方",
+                                infoMessage: "上で選んだ形式の会・サイトのお題への回答です。期間はその回の締切で入れます。自分の案・提出・チーム・他人の回答は分けて数えます。")
+                .listRowSeparator(.hidden)
+            noteCountRow("回答したお題", answers.thoughtPrompts)
+            noteCountRow("回答案", answers.drafts)
+            noteCountRow("提出", answers.submitted)
+            if answers.crossed.count > 0 { noteCountRow("×の印を付けた案", answers.crossed) }
+            noteCountRow("結果を入れた提出", answers.withResult)
+            if let average = answers.averageDrafts {
+                LabeledContent("お題1件あたりの案", value: average.formatted(.number.precision(.fractionLength(0...1))) + "件")
+            }
+            if answers.teamAnswers.count > 0 {
+                noteCountRow("チームで出した回答", answers.teamAnswers)
+                noteCountRow("原案が自分", answers.selfDrafted)
+            }
+            noteCountRow("記録した他人の回答", answers.others)
+        }.appSectionCardStyle(accentColor: AppSectionAccent.song)
+    }
+
+    /// 件数の行。1件以上ある時は、押すと元のお題/回答の一覧を開く。
+    @ViewBuilder private func noteCountRow(_ title: String, _ value: GiriNoteCount, unit: String = "件") -> some View {
+        if value.noteIDs.isEmpty {
+            LabeledContent(title, value: "\(value.count)" + unit)
+        } else {
+            NavigationLink { GiriStatisticsNotes(title: title, noteIDs: value.noteIDs) } label: {
+                LabeledContent(title, value: "\(value.count)" + unit)
+            }
+        }
     }
 
     // MARK: 自分の参加
@@ -166,6 +275,31 @@ private struct GiriStatisticsRecords: View {
                 }
             }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
         }.appIndexListStyle().giriNavigationBarStyle().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 0.39：集計の数値の元になったお題/回答。押すとお題/回答タブで開く。
+private struct GiriStatisticsNotes: View {
+    @EnvironmentObject private var store: GiriStore
+    @EnvironmentObject private var navigation: GiriNavigation
+    var title: String
+    var noteIDs: [String]
+    var body: some View {
+        let notes = noteIDs.compactMap { id in store.notes.first { $0.id == id } }
+        List {
+            Section {
+                AppCardSectionTitle(title: title, systemImage: "text.bubble", accentColor: AppSectionAccent.memo).listRowSeparator(.hidden)
+                if notes.isEmpty { CenteredEmptyMessage(systemImage: "text.bubble", title: "記録がありません") }
+                ForEach(notes) { note in
+                    Button { navigation.openThought(noteID: note.id) } label: {
+                        GiriThoughtCard(note: note, event: note.eventId.flatMap { id in store.events.first { $0.id == id } })
+                    }
+                    .buttonStyle(.plain)
+                }
+            }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+        }
+        .environment(\.defaultMinListRowHeight, settingsMinimumListRowHeight)
+        .appIndexListStyle().giriNavigationBarStyle().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }
 
