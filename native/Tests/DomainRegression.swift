@@ -923,6 +923,12 @@ struct DomainRegression {
             try check(qualifierOut.qualifierPassed == false && qualifierOut.furthestStageKind == .qualifier, "a qualifier loss is counted as not passing")
             try check(quarter.qualifierPassed == true && sixth.qualifierPassed == true && teamWin.qualifierPassed == true, "reaching later stages or winning means the first stage was passed")
             let upcoming = tournament("未来の大会", day: 60) { result, _ in result.outcome = .unrecorded }
+            // 0.39（Q17）：終わったのに最終結果が未入力の大会は、率の分母に入ったまま、未入力として別に数える。
+            let blank = tournament("結果未入力の大会", day: 5) { result, _ in result.outcome = .unrecorded }
+            let withBlank = giriTournamentSummary([sixth, quarter, qualifierOut, teamWin, upcoming, blank], now: summaryNow)
+            try check(withBlank.completed == 5 && withBlank.unrecorded == 1 && withBlank.champions == 1
+                      && giriTournamentSummaryEvents([sixth, quarter, qualifierOut, teamWin, upcoming, blank], metric: .unrecorded, now: summaryNow).map(\.id) == [blank.id],
+                      "unrecorded finished tournaments stay in the rate denominator and are counted apart")
             let summary = giriTournamentSummary([sixth, quarter, qualifierOut, teamWin, upcoming], now: summaryNow)
             try check(summary.completed == 4 && summary.champions == 1 && summary.teamChampions == 1 && summary.individualChampions == 0 && summary.finalists == 2, "the summary counts finished tournaments, finalists and the team split")
             try check(summary.qualifierKnown == 4 && summary.qualifierPassed == 3 && giriRateText(summary.qualifierPassed, summary.qualifierKnown) == "75%" && giriRateText(0, 0) == "—", "qualifier pass rate uses tournaments whose first stage is known")
@@ -933,7 +939,8 @@ struct DomainRegression {
             try check(summaryEvents(.completed).count == summary.completed && summaryEvents(.champions).count == summary.champions &&
                       summaryEvents(.runnersUp).count == summary.runnersUp && summaryEvents(.thirds).count == summary.thirds &&
                       summaryEvents(.bestFours).count == summary.bestFours && summaryEvents(.finalists).count == summary.finalists &&
-                      summaryEvents(.qualifierPassed).count == summary.qualifierPassed && summaryEvents(.qualifierKnown).count == summary.qualifierKnown,
+                      summaryEvents(.qualifierPassed).count == summary.qualifierPassed && summaryEvents(.qualifierKnown).count == summary.qualifierKnown &&
+                      summaryEvents(.unrecorded).count == summary.unrecorded && summary.unrecorded == 0,
                       "summary drill-down lists match the summary counts")
             try check(StageKind.allCases.allSatisfy { summaryEvents(.furthest($0)).count == (summary.furthest[$0] ?? 0) } &&
                       summaryEvents(.champions).map(\.id) == [teamWin.id] && !summaryEvents(.completed).contains { $0.id == upcoming.id } &&
