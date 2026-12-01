@@ -1259,6 +1259,13 @@ extension GiriRule {
 }
 
 /// シーズンのルールを引くキー（シーズンがないサイトはサイト全体で1つ）。
+/// 0.37：ルールの内容が同じか（更新日時は比べない）。直したかどうか・反映するかを聞くかに使う。
+func giriRuleContentEquals(_ first: GiriRule, _ second: GiriRule) -> Bool {
+    var copy = first
+    copy.updatedAt = second.updatedAt
+    return copy == second
+}
+
 func giriSeasonRuleKey(_ seasonID: String?) -> String {
     let trimmed = seasonID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return trimmed.isEmpty ? "site" : trimmed
@@ -1267,6 +1274,18 @@ func giriSeasonRuleKey(_ seasonID: String?) -> String {
 extension OnlineSite {
     /// そのシーズンに選んだルールのID。
     func ruleID(forSeason seasonID: String?) -> String? { seasonRuleIDs[giriSeasonRuleKey(seasonID)] }
+    /// シーズンのルールを外す（選んだルールと、その写しの両方）。
+    mutating func removeSeasonRule(forSeason seasonID: String?) {
+        let key = giriSeasonRuleKey(seasonID)
+        seasonRuleIDs.removeValue(forKey: key)
+        seasonRules.removeValue(forKey: key)
+    }
+    /// シーズンのキーが変わった時（シーズンの有無の切り替え）、選んだルールと写しを新しいキーへ移す。
+    mutating func moveSeasonRule(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        if let id = seasonRuleIDs.removeValue(forKey: oldKey) { seasonRuleIDs[newKey] = id }
+        if let rule = seasonRules.removeValue(forKey: oldKey) { seasonRules[newKey] = rule }
+    }
     /// 今のシーズンに選んだルールのID。
     var currentRuleID: String? { ruleID(forSeason: cycleSettings?.seasonID) }
 }
@@ -1311,6 +1330,8 @@ func giriApplyRule(_ rule: GiriRule, to site: inout OnlineSite) {
     }
     site.cycleSettings = settings
     site.seasonRuleIDs[giriSeasonRuleKey(settings.seasonID)] = rule.id
+    // 選んだ時の内容を写しておく（ルール一覧の内容を後で直しても、このシーズンの合計成績は変わらない）。
+    site.seasonRules[giriSeasonRuleKey(settings.seasonID)] = rule
     // プレーオフなどは、最後の通常回が分かる時だけ日程を作る。
     let planned = giriRulePlanPeriods(rule, site: site)
     site.cycleSettings?.specialPeriods = planned
@@ -1370,6 +1391,8 @@ func giriRule(from event: GiriEvent) -> GiriRule {
 func giriApplyRule(_ rule: GiriRule, to event: inout GiriEvent, flowStart: Date? = nil) {
     guard giriRuleFits(rule, event: event) else { return }
     event.ruleID = rule.id
+    // 選んだ時の内容を写しておく（ルール一覧の内容を後で直しても、この大会の表示と判定は変わらない）。
+    event.appliedRule = rule
     // 0.33：ネット・スプシ系の大会は、回がまだない時だけ、ルールの流れの最初の回を日程つきで作る。
     // 先の段階は勝ち上がった時に足す（決勝まで進めるとは限らず、何回戦から準々決勝になるかも分からないことがあるため）。
     if event.eventFormat.hasOnlineRounds && event.meetingType == .tournament && event.effectiveRounds.isEmpty,

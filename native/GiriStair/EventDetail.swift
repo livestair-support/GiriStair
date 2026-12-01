@@ -78,7 +78,7 @@ struct GiriEventDetail: View {
                             Section {
                                 Button {
                                     if parallel { nextDraft = .sameStage }
-                                    else { nextStageQuestion = giriOnlineNextStageQuestion(event, rule: event.ruleID.flatMap { store.rule($0) }, allowSameStage: false) }
+                                    else { nextStageQuestion = giriOnlineNextStageQuestion(event, rule: store.appliedRule(for: event), allowSameStage: false) }
                                 } label: {
                                     Label(parallel ? "同じ段階の次の回を追加" : "次の段階を追加", systemImage: "plus.circle")
                                 }
@@ -193,7 +193,7 @@ struct GiriEventDetail: View {
             return
         }
         guard advanced else { return }
-        let question = giriOnlineNextStageQuestion(updated, rule: updated.ruleID.flatMap { store.rule($0) })
+        let question = giriOnlineNextStageQuestion(updated, rule: store.appliedRule(for: updated))
         // 確認を閉じてから、次の段階の選び方を出す。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { nextStageQuestion = question }
     }
@@ -286,7 +286,8 @@ struct GiriEventDetail: View {
 
     /// 0.29：大会のルール。選んだルールの中身をそのまま見せ、ここから選ぶ・作る・直すができる。
     private func ruleSection(_ event: GiriEvent) -> some View {
-        let rule = event.ruleID.flatMap { store.rule($0) }
+        // 0.37：この大会に適用した時のルール（ルール一覧の内容を後で直しても変わらない）。
+        let rule = store.appliedRule(for: event)
         return Section {
             GiriEventCardSectionTitle(title: "ルール", systemImage: "list.bullet.rectangle", accentColor: AppSectionAccent.ticket)
                 .listRowSeparator(.hidden)
@@ -299,7 +300,8 @@ struct GiriEventDetail: View {
             }
             if let rule {
                 GiriRuleDetailRows(rule: rule)
-                Button("このルールを直す", systemImage: "square.and.pencil") { editingRule = rule }
+                // 直すのはルール一覧のルール（なければこの大会の写し）。保存すると、この大会は直した内容になる。
+                Button("このルールを直す", systemImage: "square.and.pencil") { editingRule = store.rule(rule.id) ?? rule }
                     .buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
             } else {
                 Text("ルールを選ぶか作ると、段階・勝ち抜け・審査方法などをここで見られます。").font(.caption).foregroundStyle(.secondary)
@@ -309,12 +311,23 @@ struct GiriEventDetail: View {
         .sheet(item: $creatingRule) { rule in
             NavigationStack { GiriRuleEditor(rule: rule, isNew: true) { saved in setRule(saved.id, for: event, saved: saved) } }
         }
-        .sheet(item: $editingRule) { rule in NavigationStack { GiriRuleEditor(rule: rule) } }
+        .sheet(item: $editingRule) { rule in
+            NavigationStack { GiriRuleEditor(rule: rule, contextEventID: event.id) { saved in refreshAppliedRule(saved, for: event) } }
+        }
+    }
+
+    /// この大会から直したルールの内容を、この大会の写しにする（大会の段階・日程は作り直さない）。
+    private func refreshAppliedRule(_ rule: GiriRule, for event: GiriEvent) {
+        guard var current = store.events.first(where: { $0.id == event.id }),
+              current.ruleID == rule.id || (current.ruleID == nil && current.appliedRule?.id == rule.id) else { return }
+        current.ruleID = rule.id
+        current.appliedRule = rule
+        store.run { try store.saveEvent(current) }
     }
 
     private func setRule(_ id: String?, for event: GiriEvent, saved: GiriRule? = nil) {
         guard var current = store.events.first(where: { $0.id == event.id }) else { return }
-        if let id, let rule = saved ?? store.rule(id) { giriApplyRule(rule, to: &current) } else { current.ruleID = nil }
+        if let id, let rule = saved ?? store.rule(id) { giriApplyRule(rule, to: &current) } else { current.ruleID = nil; current.appliedRule = nil }
         store.run {
             try store.saveEvent(current)
             playLiveStairSaveFeedback()
@@ -734,7 +747,12 @@ struct GiriEventDetail: View {
     }
 
     private func roundResult(_ event: GiriEvent, round: EventRound) -> String {
-        guard let stage = event.tournamentResult?.stages.first(where: { $0.roundId == round.id && $0.hasRecord }) else { return "未入力" }
+        guard let stage = event.tournamentResult?.stages.first(where: { $0.roundId == round.id && $0.hasRecord }) else {
+            // 0.37：お題/回答で入れた提出回答の結果があれば、それを出す（回答が1つなら順位も）。
+            let answers = giriRoundOwnAnswerResults(in: store.notes, eventID: event.id, roundID: round.id)
+            if answers.count == 1, let placement = answers[0].placement { return "\(placement)位（回答の結果）" }
+            return answers.isEmpty ? "未入力" : "回答の結果あり"
+        }
         var values: [String] = []
         if stage.outcome != .unrecorded { values.append(stage.outcome.title) }
         if let placement = stage.placement { values.append("\(placement)位") }
@@ -771,7 +789,9 @@ struct GiriEventDetail: View {
                 let key = "round:" + round.id
                 guard !event.promptedResultKeys.contains(key) else { return false }
                 if event.meetingType == .casual { return !event.hasCycleResult }
+                // 0.37：お題/回答で提出した回答の結果を入れた回は、入力済みとして案内しない。
                 return !event.hasRecordedResult(for: round)
+                    && giriRoundOwnAnswerResults(in: store.notes, eventID: event.id, roundID: round.id).isEmpty
             }.sorted { ($0.votingEnd ?? .distantPast) > ($1.votingEnd ?? .distantPast) }
             guard let round = finished.first else { return }
             do {

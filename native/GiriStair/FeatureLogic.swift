@@ -118,6 +118,27 @@ extension GiriEvent {
     }
 }
 
+/// 0.37：その回で自分が提出した回答が1つだけの時、その回答の位置（お題の位置と回答の位置）。
+/// この時は「この回の結果（順位・得点・投票人数）」と「その回答の結果」は同じ事実なので、どちらに入れても両方に入れる。
+func giriSingleSubmittedAnswer(in notes: [ThoughtNote], eventID: String, roundID: String) -> (note: Int, record: Int)? {
+    var found: [(note: Int, record: Int)] = []
+    for noteIndex in notes.indices where notes[noteIndex].eventId == eventID && notes[noteIndex].kind == .answers
+        && (notes[noteIndex].roundId ?? "legacy") == roundID {
+        for recordIndex in notes[noteIndex].answerRecords.indices
+            where notes[noteIndex].answerRecords[recordIndex].isOwn && notes[noteIndex].answerRecords[recordIndex].isSubmitted {
+            found.append((noteIndex, recordIndex))
+        }
+    }
+    return found.count == 1 ? found[0] : nil
+}
+
+/// 0.37：その回で自分が提出した回答のうち、順位か得点を入れたもの（お題/回答で入れた結果）。
+func giriRoundOwnAnswerResults(in notes: [ThoughtNote], eventID: String, roundID: String) -> [AnswerRecord] {
+    notes.filter { $0.eventId == eventID && $0.kind == .answers && ($0.roundId ?? "legacy") == roundID }
+        .flatMap(\.answerRecords)
+        .filter { $0.isOwn && $0.isSubmitted && ($0.placement != nil || $0.points != nil) }
+}
+
 /// 0.31：結果画面の点の内訳（その点を入れた人数）。
 struct GiriPointCount: Codable, Equatable {
     var points: Int
