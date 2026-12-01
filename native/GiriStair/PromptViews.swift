@@ -15,12 +15,6 @@ func giriPromptEventTitle(_ event: GiriEvent) -> String {
     return event.title
 }
 
-/// 削除の確認に足す一文（使用・提供の記録も消える時）。
-func giriPromptRecordsDeleteNote(_ note: ThoughtNote) -> String {
-    let count = note.uses.count + note.provisions.count
-    return count == 0 ? "" : "使用・提供の記録（\(count)件）も消えます。"
-}
-
 /// 一覧のカードに出す、自分のお題の状態（優先・完成状態・使用・提供・タグ）。
 struct GiriPromptStatusLine: View {
     let note: ThoughtNote
@@ -469,22 +463,48 @@ struct GiriPromptUseEditor: View {
                                 infoTitle: "振り返りについて",
                                 infoMessage: "どれも任意です。評価は★1〜3で付けられます。")
                 .listRowSeparator(.hidden)
-            Picker(selection: Binding(get: { draft.review?.rating ?? 0 }, set: { value in updateReview { $0.rating = value == 0 ? nil : value } })) {
-                Text("なし").tag(0)
-                ForEach(1...3, id: \.self) { Text(String(repeating: "★", count: $0)).tag($0) }
-            } label: { GiriEditorLabel("評価") }
-            .pickerStyle(.menu).tint(.primary)
-            Picker(selection: Binding(get: { draft.review?.reuse.map { $0 ? 1 : 2 } ?? 0 }, set: { value in updateReview { $0.reuse = value == 0 ? nil : value == 1 } })) {
-                Text("未設定").tag(0)
-                Text("また使いたい").tag(1)
-                Text("使わない").tag(2)
-            } label: { GiriEditorLabel("また使うか") }
-            .pickerStyle(.menu).tint(.primary)
+            ratingPicker
+            reusePicker
             TextField("想定していた方向と実際の違い", text: reviewText(\.gapNote), axis: .vertical).lineLimit(1...5)
             TextField("改題したい点", text: reviewText(\.revisionNote), axis: .vertical).lineLimit(1...5)
-            GiriNamesField(title: "印象的だった回答者", names: Binding(get: { draft.review?.notablePlayers ?? [] }, set: { value in updateReview { $0.notablePlayers = value } }), priorityNames: people)
+            GiriNamesField(title: "印象的だった回答者", names: notablePlayers, priorityNames: people)
             TextField("メモ", text: reviewText(\.memo), axis: .vertical).lineLimit(1...6)
         }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
+    }
+
+    // 型チェックが長くならないよう、振り返りの選択の Binding は型を書いて分ける。
+    private var rating: Binding<Int> {
+        Binding<Int>(get: { draft.review?.rating ?? 0 },
+                     set: { (value: Int) in updateReview { (review: inout GiriPromptReview) in review.rating = value == 0 ? nil : value } })
+    }
+
+    private var reuse: Binding<Int> {
+        Binding<Int>(get: {
+            guard let reuse = draft.review?.reuse else { return 0 }
+            return reuse ? 1 : 2
+        }, set: { (value: Int) in updateReview { (review: inout GiriPromptReview) in review.reuse = value == 0 ? nil : value == 1 } })
+    }
+
+    private var notablePlayers: Binding<[String]> {
+        Binding<[String]>(get: { draft.review?.notablePlayers ?? [] },
+                          set: { (value: [String]) in updateReview { (review: inout GiriPromptReview) in review.notablePlayers = value } })
+    }
+
+    private var ratingPicker: some View {
+        Picker(selection: rating) {
+            Text("なし").tag(0)
+            ForEach(1...3, id: \.self) { (value: Int) in Text(String(repeating: "★", count: value)).tag(value) }
+        } label: { GiriEditorLabel("評価") }
+        .pickerStyle(.menu).tint(.primary)
+    }
+
+    private var reusePicker: some View {
+        Picker(selection: reuse) {
+            Text("未設定").tag(0)
+            Text("また使いたい").tag(1)
+            Text("使わない").tag(2)
+        } label: { GiriEditorLabel("また使うか") }
+        .pickerStyle(.menu).tint(.primary)
     }
 
     private func updateReview(_ change: (inout GiriPromptReview) -> Void) {

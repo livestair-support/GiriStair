@@ -608,3 +608,9 @@ func giriPromptStatistics(_ notes: [ThoughtNote]) -> GiriPromptStatistics {
     }
     return value
 }
+
+/// 削除の確認に足す一文（使用・提供の記録も消える時）。
+func giriPromptRecordsDeleteNote(_ note: ThoughtNote) -> String {
+    let count = note.uses.count + note.provisions.count
+    return count == 0 ? "" : "使用・提供の記録（\(count)件）も消えます。"
+}
