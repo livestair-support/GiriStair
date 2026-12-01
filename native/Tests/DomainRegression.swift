@@ -2861,6 +2861,21 @@ struct DomainRegression {
                       "own results advance when the player appears in a later stage and the final follows the winner")
             let liveBoards = giriLiveResultBoards(live)
             try check(liveBoards.first?.stage == "予選" && liveBoards.first?.blocks.map(\.winners) == [["たろう"], ["さぶろう"]], "boards mark the players who appear later as winners")
+            // 0.40：読んだ点も組み合わせに入る（お題ごとの点、合計だけの時は合計）。
+            let readBlocks = liveBoards.first?.blocks ?? []
+            let readTaro = readBlocks.first?.entries.first { $0.name == "たろう" }
+            try check(readTaro?.points == [10, 2, 11] && readTaro?.total == nil && readTaro?.effectiveTotal == 23
+                      && readBlocks.dropFirst().first?.entries.map(\.effectiveTotal) == [10, 6], "read points go into the board entries")
+            if let firstRead = readBlocks.first {
+                var typed = GiriBoardBlock(name: firstRead.name, members: firstRead.members)
+                var typedEntry = GiriBoardEntry(name: "はるか"); typedEntry.total = 99
+                typed.entries = [typedEntry]
+                let filledBlock = giriBoardFillingEntries([typed], from: readBlocks)[0]
+                try check(filledBlock.entries.first { $0.name == "はるか" }?.total == 99 && filledBlock.entries.first { $0.name == "たろう" }?.effectiveTotal == 23,
+                          "read points fill only empty entries of an existing board")
+            }
+            var bonus = GiriLiveResultEntry(name: "ボーナスの人"); bonus.scores = [3, 4]; bonus.total = 9
+            try check(giriBoardEntry(from: bonus)?.total == 9 && giriBoardEntry(from: GiriLiveResultEntry(name: "点なし")) == nil, "a total different from the sum is kept and a name without points adds nothing")
             let teamName = giriLiveResultName("架空団（ねこ）（はるか、たろう）")
             try check(teamName.name == "架空団（ねこ）" && teamName.members == ["はるか", "たろう"] && giriLiveResultName("じろう（架空団）").members.isEmpty,
                       "team names keep their own brackets and members come from the last brackets")
