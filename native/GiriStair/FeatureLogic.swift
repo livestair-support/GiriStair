@@ -3151,15 +3151,18 @@ func giriBoardBlocks(rows: [GiriBoardRow], previous: [GiriBoardBlock]) -> [GiriB
         if blocks.isEmpty { blocks.append(GiriBoardBlock(name: giriBoardBlockName(0, size: max(2, leading.count)))) }
         blocks[0].members.insert(contentsOf: leading, at: 0)
     }
-    return blocks.map { block in
+    let rebuilt = blocks.map { block in
         var value = block
         let keys = Set(block.members.map(playerSearchKey))
         value.winners = (previous.first { $0.id == block.id }?.winners ?? []).filter { keys.contains(playerSearchKey($0)) }
         return value
     }
+    // 0.38：点・結果（entries）も人について動かす。
+    return giriBoardMovingEntries(rebuilt, previous: previous).map(giriBoardSyncingWinners)
 }
 
 /// 勝ち上がりを付け外しする。2人の組（対戦）は勝った1人だけにする。
+/// 0.38：結果を入れた人は、結果も勝ち上がりに合わせる（通過 ⇔ 敗退）。
 func giriBoardTogglingWinner(_ block: GiriBoardBlock, name: String) -> GiriBoardBlock {
     var value = block
     let key = playerSearchKey(name)
@@ -3170,7 +3173,7 @@ func giriBoardTogglingWinner(_ block: GiriBoardBlock, name: String) -> GiriBoard
     } else {
         value.winners.append(name)
     }
-    return value
+    return giriBoardReconcilingResults(value)
 }
 
 /// 組の見出し（「Aブロック」「ブロックB」「1組」「グループC」「第2試合」など）。名前を返す。
@@ -3218,27 +3221,9 @@ func giriBoardBlocks(lines: [GiriOCRLine], known: [String], size: Int) -> [GiriB
 
 /// 組み合わせから、自分の記録（組・相手・通過／敗退）を入れる。自分がいない組み合わせは何もしない。
 /// 通過／敗退は、組の勝ち上がりが決まっていて、自分の結果が未記録か組み合わせから入れた結果の時だけ変える。
+/// 0.38：組の点・順位・結果（entries）と周ごとの組（roundID）も使う（TournamentRecords.swift）。
 func giriApplyingBoard(_ board: GiriStageBoard, to stage: ResultStage, isSelf: (String) -> Bool) -> ResultStage {
-    guard let block = board.blocks.first(where: { $0.members.contains(where: isSelf) }) else { return stage }
-    var value = stage
-    let opponents = block.members.filter { !isSelf($0) }
-    if value.laps.isEmpty {
-        value.group = block.name
-        value.opponents = opponents
-    } else {
-        value.laps[0].group = block.name
-        value.laps[0].opponents = opponents
-    }
-    guard !block.winners.isEmpty else { return value }
-    let won = block.winners.contains(where: isSelf)
-    let derived: Set<TournamentOutcome> = [.unrecorded, .advanced, .eliminated, .champion, .runnerUp]
-    guard derived.contains(value.outcome) else { return value }
-    if value.effectiveKind == .final {
-        value.outcome = won ? .champion : (block.members.count == 2 ? .runnerUp : .unrecorded)
-    } else {
-        value.outcome = won ? .advanced : .eliminated
-    }
-    return value
+    giriApplyingBoardRecords(board, to: stage, isSelf: isSelf)
 }
 
 
