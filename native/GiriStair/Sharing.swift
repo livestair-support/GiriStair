@@ -42,17 +42,15 @@ struct GiriStatisticsView: View {
     @State private var page: GiriStatisticsPage = .participation
     /// 年・月・会の種類で絞った、全形式の参加記録。
     private var allRecords: [GiriEvent] {
-        // 会の中の大会は、元の会を参加回数に数えている時は会として1回にする（戦績はそれぞれの大会で数える）。
-        let countedParents = Set(store.events.filter { $0.isCountableParticipation() }.map(\.id))
-        return store.events.filter { event in
+        // 会の中の大会は、元の会と合わせて会として1回にする（戦績はそれぞれの大会で数える）。
+        giriMeetingRecords(store.events.filter { event in
             guard event.isCountableParticipation() else { return false }
-            if let parent = event.parentEventId, countedParents.contains(parent) { return false }
             if meeting != "all" && event.meetingFilterKey != meeting { return false }
             let date = giriAnalyticsDate(event)
             if year != 0 && date.map({ Calendar.current.component(.year, from: $0) }) != year { return false }
             if month != 0 && date.map({ Calendar.current.component(.month, from: $0) }) != month { return false }
             return true
-        }
+        })
     }
     private var records: [GiriEvent] { allRecords.filter { $0.eventFormat == selectedFormat } }
     private var years: [Int] { Set(store.events.compactMap(giriAnalyticsDate).map { Calendar.current.component(.year, from: $0) }).sorted(by: >) }
@@ -289,6 +287,8 @@ struct GiriSharingView: View {
         }.sorted { (giriAnalyticsDate($0) ?? .distantFuture) < (giriAnalyticsDate($1) ?? .distantFuture) }
     }
     private var years: [Int] { Set(store.events.compactMap(giriAnalyticsDate).map { Calendar.current.component(.year, from: $0) }).sorted(by: >) }
+    /// Summary の参加回数・月別・ランキングは会として数える（会の中の大会は元の会と合わせて1回）。大会の成績と List は記録ごと。
+    private var meetingRecords: [GiriEvent] { giriMeetingRecords(records) }
     private var pageCount: Int { listMode ? max(1, (records.count + 14) / 15) : 1 }
     private var foreground: Color { if textColor == "white" { return .white }; if textColor == "black" { return Color(red: 0.18, green: 0.16, blue: 0.14) }; if textColor == "pink" { return AppSectionAccent.live }; return background == "black" || background == "navy" || background == "navyGradient" ? .white : Color(red: 0.18, green: 0.16, blue: 0.14) }
     private var periodTitle: String { (year == 0 ? "全期間" : "\(year)年") + (monthPeriod == 0 ? "" : monthPeriod <= 12 ? " \(monthPeriod)月" : monthPeriod == 101 ? " 上半期" : monthPeriod == 102 ? " 下半期" : " \((monthPeriod - 201) * 3 + 1)〜\((monthPeriod - 200) * 3)月") }
@@ -499,7 +499,7 @@ struct GiriSharingView: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text("参加回数").font(.system(size: 10, weight: .bold)).foregroundStyle(accentActionColor)
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text("\(records.count)").font(.system(size: 40, weight: .black, design: .rounded)).monospacedDigit()
+                        Text("\(meetingRecords.count)").font(.system(size: 40, weight: .black, design: .rounded)).monospacedDigit()
                         Text("回").font(.system(size: 13, weight: .bold))
                     }
                 }
@@ -524,7 +524,7 @@ struct GiriSharingView: View {
                         Circle().fill(giriStatisticsFormatColor(format)).frame(width: 5, height: 5)
                         Text(format.title).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.75)
                         Spacer(minLength: 2)
-                        Text("\(records.filter { $0.eventFormat == format }.count)").font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
+                        Text("\(meetingRecords.filter { $0.eventFormat == format }.count)").font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
                     }
                 }
             }
@@ -538,17 +538,17 @@ struct GiriSharingView: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text("月別の参加回数").font(.system(size: 12, weight: .bold))
-                GiriMonthChart(records: records, year: year == 0 ? nil : year, ink: foreground).frame(height: 185)
+                GiriMonthChart(records: meetingRecords, year: year == 0 ? nil : year, ink: foreground).frame(height: 185)
             }
             Rectangle().fill(foreground.opacity(0.12)).frame(height: 0.7)
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 12) {
-                    if showVenues { paperRanking("会場", giriRanks(records.filter { $0.eventFormat.hasLiveTiming }.map(\.venue))) }
-                    paperRanking("サイト", giriRanks(records.filter { $0.eventFormat.hasOnlineRounds }.map { giriSiteName($0, sites: store.onlineSites) }))
+                    if showVenues { paperRanking("会場", giriRanks(meetingRecords.filter { $0.eventFormat.hasLiveTiming }.map(\.venue))) }
+                    paperRanking("サイト", giriRanks(meetingRecords.filter { $0.eventFormat.hasOnlineRounds }.map { giriSiteName($0, sites: store.onlineSites) }))
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 12) {
-                    if showOrganizers { paperRanking("主催者", giriRanks(records.map(\.organizer))) }
-                    if showParticipants { paperRanking("一緒に参加した人", giriRanks(records.flatMap { $0.everyone.filter { !store.preferences.isSelf($0) } })) }
+                    if showOrganizers { paperRanking("主催者", giriRanks(meetingRecords.map(\.organizer))) }
+                    if showParticipants { paperRanking("一緒に参加した人", giriRanks(meetingRecords.flatMap { $0.everyone.filter { !store.preferences.isSelf($0) } })) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
