@@ -18,9 +18,27 @@ struct GiriSeasonTotals: Equatable {
     /// 0.27：回答（または回の点数）を残した回の数。リーグの規定数（○回以上）と比べる。
     var answeredCycleCount: Int = 0
 
+    /// 平均の元にした値（回答ごと・旧データの回ごと）。押して内訳を確かめるのに使う。
+    var samples: [GiriSeasonSample] = []
+
     var rateSampleCount: Int { scoredAnswerCount + legacyRoundResultCount }
     /// 規定回答数より多く記録があり、低い方を平均から外したか。
     var droppedLowerSamples: Bool { requiredAnswerCount.map { rateSampleCount > $0 } ?? false }
+}
+
+/// シーズンの平均の元にした1つの値。回答から数えた時は noteID・answerID、
+/// 回答のない旧データの回の点数から数えた時は roundID だけを持つ。
+struct GiriSeasonSample: Equatable, Identifiable {
+    var eventID: String
+    var roundID: String?
+    var noteID: String?
+    var answerID: String?
+    var voteRate: Double
+    var pointsPerVoter: Double?
+    /// 平均に入れたか（規定回答数より多い時、得票率の低い回答は入れない）。
+    var counted: Bool = true
+    var id: String { answerID ?? ("round:" + eventID + ":" + (roundID ?? "")) }
+    var isAnswer: Bool { answerID != nil }
 }
 
 /// Arithmetic mean of each submitted answer's recorded vote rate. Unknown
@@ -52,7 +70,7 @@ func giriSeasonTotals(
 
     var totals = GiriSeasonTotals()
     // 0.23：得票率と1人あたりの点を1組で持つ（規定回答数の上位だけにする時、同じ回答の値を使う）。
-    var samples: [(rate: Double, perVoter: Double?)] = []
+    var samples: [GiriSeasonSample] = []
     for event in included {
         let eventNotes = notes.filter {
             $0.eventId == event.id && $0.kind == .answers && !$0.isOthersAnswer
@@ -71,7 +89,8 @@ func giriSeasonTotals(
             eventSubmitted += submitted.count
             for answer in submitted {
                 guard let rate = seasonAnalyticsRate(answer.voteRate) else { continue }
-                samples.append((rate, seasonAnalyticsRate(answer.pointsPerVoter)))
+                samples.append(GiriSeasonSample(eventID: event.id, roundID: seasonAnalyticsRoundID(note.roundId, event: event), noteID: note.id,
+                                                answerID: answer.id, voteRate: rate, pointsPerVoter: seasonAnalyticsRate(answer.pointsPerVoter)))
                 totals.scoredAnswerCount += 1
                 if let roundID = seasonAnalyticsRoundID(note.roundId, event: event) {
                     roundsWithAnswerRates.insert(roundID)
@@ -106,23 +125,30 @@ func giriSeasonTotals(
             fallbackPerVoter[roundID] = seasonAnalyticsRate(stage.pointsPerVoter)
         }
         for key in fallbackRates.keys.sorted() {
-            if let rate = fallbackRates[key] { samples.append((rate, fallbackPerVoter[key])) }
+            if let rate = fallbackRates[key] {
+                samples.append(GiriSeasonSample(eventID: event.id, roundID: key, voteRate: rate, pointsPerVoter: fallbackPerVoter[key]))
+            }
         }
         totals.legacyRoundResultCount += fallbackRates.count
         if eventSubmitted == 0 && !fallbackRates.isEmpty { totals.answeredCycleCount += 1 }
     }
 
     // 規定回答数より多い時は、得票率の高い規定回答数分だけを平均する（低い回答は考えない）。
+    var counted = samples
     if let required = requiredAnswerCount, required > 0 {
         totals.requiredAnswerCount = required
         if samples.count > required {
-            samples = Array(samples.enumerated().sorted { $0.element.rate == $1.element.rate ? $0.offset < $1.offset : $0.element.rate > $1.element.rate }
-                .prefix(required).map(\.element))
+            let chosen = samples.enumerated().sorted { $0.element.voteRate == $1.element.voteRate ? $0.offset < $1.offset : $0.element.voteRate > $1.element.voteRate }
+                .prefix(required)
+            counted = chosen.map(\.element)
+            let chosenOffsets = Set(chosen.map(\.offset))
+            for index in samples.indices { samples[index].counted = chosenOffsets.contains(index) }
         }
     }
-    totals.countedSampleCount = samples.count
-    let rates = samples.map(\.rate)
-    let perVoter = samples.compactMap(\.perVoter)
+    totals.samples = samples
+    totals.countedSampleCount = counted.count
+    let rates = counted.map(\.voteRate)
+    let perVoter = counted.compactMap(\.pointsPerVoter)
     if !rates.isEmpty {
         // An incremental mean avoids overflowing a sum for finite input rates.
         var mean = 0.0
