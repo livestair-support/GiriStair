@@ -375,6 +375,22 @@ struct GiriSiteDetail: View {
         }
         seasonTotalRow("提出した回答", "\(totals.submittedAnswerCount)回答")
         seasonTotalRow("点数の記録済み", "\(totals.scoredAnswerCount)回答")
+        // 平均の元にした回答（規定回答数の上位に入らず外した回答も含む）を一覧で確かめる。
+        if !totals.samples.isEmpty {
+            NavigationLink {
+                GiriSeasonSamplesPage(title: seasonName.isEmpty ? site.name : seasonName, samples: totals.samples)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("平均に入れた回答").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text("\(totals.countedSampleCount)/\(totals.samples.count)件").font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(Color.primary)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
         if let required {
             seasonTotalRow("規定回答数", totals.rateSampleCount >= required ? "\(required)回答（達成）" : "\(required)回答（あと\(required - totals.rateSampleCount)）")
         }
@@ -575,6 +591,78 @@ struct GiriSiteDetail: View {
 
     private func openPrompts(_ event: GiriEvent) {
         navigation.openPrompt(eventID: event.id, roundID: event.effectiveRounds.first?.id)
+    }
+}
+
+/// シーズンの平均の元にした回答の一覧（新しい回が上）。平均に入れていない回答（規定回答数の上位に入らない）も印を付けて出す。
+/// 回答を押すと、そのお題/回答を開く。
+private struct GiriSeasonSamplesPage: View {
+    @EnvironmentObject private var store: GiriStore
+    @EnvironmentObject private var navigation: GiriNavigation
+    let title: String
+    let samples: [GiriSeasonSample]
+
+    private struct Row: Identifiable {
+        let sample: GiriSeasonSample
+        let event: GiriEvent?
+        let date: Date?
+        let answerText: String?
+        var id: String { sample.id }
+    }
+
+    private var rows: [Row] {
+        samples.map { sample in
+            let event = store.events.first { $0.id == sample.eventID }
+            let round = event?.effectiveRounds.first { $0.id == sample.roundID }
+            let date = round?.votingEnd ?? round?.submissionEnd ?? event.flatMap(giriAnalyticsDate)
+            let note = sample.noteID.flatMap { id in store.notes.first { $0.id == id } }
+            let answer = note?.effectiveAnswerRecords.first { $0.id == sample.answerID }
+            return Row(sample: sample, event: event, date: date, answerText: answer?.text)
+        }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                AppCardSectionTitle(title: "平均に入れた回答", systemImage: "chart.bar", accentColor: AppSectionAccent.ticket,
+                                    infoTitle: "平均に入れた回答について",
+                                    infoMessage: "シーズンの平均の元にした回答です。規定回答数より多い時は、得票率の高い回答だけを平均に入れます。回答を残していない以前の回は、回の点数を使います。")
+                    .listRowSeparator(.hidden)
+                ForEach(rows) { row in
+                    if let noteID = row.sample.noteID {
+                        Button { navigation.openThought(noteID: noteID) } label: { rowLabel(row) }
+                            .buttonStyle(.plain)
+                    } else {
+                        rowLabel(row)
+                    }
+                }
+            }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
+        }
+        .appIndexListStyle()
+        .giriNavigationBarStyle()
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func rowLabel(_ row: Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(GiriDateText.day(row.date)).font(.caption).foregroundStyle(.secondary)
+                if let number = row.event?.siteCycleNumber { Text("第\(number)回").font(.caption).foregroundStyle(.secondary) }
+                Spacer(minLength: 8)
+                Text(row.sample.counted ? "平均に入れた" : "平均に入れていない")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(row.sample.counted ? AppSectionAccent.ticket : Color.secondary)
+            }
+            Text(row.answerText ?? (row.sample.isAnswer ? "回答" : "回の点数（回答なし）"))
+                .font(.subheadline).foregroundStyle(row.sample.counted ? Color.primary : Color.secondary).lineLimit(3)
+            HStack(spacing: 12) {
+                if let perVoter = row.sample.pointsPerVoter { Text("1人あたり " + giriScoreText(perVoter)).font(.caption).monospacedDigit() }
+                Text(String(format: "得票率 %.1f%%", row.sample.voteRate)).font(.caption).monospacedDigit()
+            }.foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 }
 

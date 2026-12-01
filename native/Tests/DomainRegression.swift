@@ -554,6 +554,9 @@ struct DomainRegression {
             try check(totals.averageVoteRate == 50, "each answer rate has equal weight regardless of its voter count and unknown scores are excluded")
             let legacyTotals = giriSeasonTotals(siteID: site.id, seasonID: "stats-season", seasonName: "秋の陣", events: [event], notes: [])
             try check(legacyTotals.submittedAnswerCount == 0 && legacyTotals.scoredAnswerCount == 0 && legacyTotals.legacyRoundResultCount == 1 && legacyTotals.averageVoteRate == 90, "legacy round rates are labelled separately without inventing an answer count")
+            try check(legacyTotals.samples.count == 1 && legacyTotals.samples.first.map { !$0.isAnswer && $0.voteRate == 90 && $0.counted } == true
+                      && totals.samples.count == totals.rateSampleCount && totals.samples.allSatisfy(\.isAnswer),
+                      "the breakdown lists answer samples and old round scores separately, matching the counts")
             try check(totals.answeredCycleCount == 1 && legacyTotals.answeredCycleCount == 1, "a cycle with answers or an old round score counts once toward a league's required count")
             let emptyTotals = giriSeasonTotals(siteID: site.id, seasonID: "absent", seasonName: "別シーズン", events: [event], notes: [own])
             try check(emptyTotals.rateSampleCount == 0 && emptyTotals.averageVoteRate == nil, "unknown season rates remain unavailable rather than becoming zero")
@@ -1752,6 +1755,12 @@ struct DomainRegression {
                       "with a required answer count only the highest rates are averaged")
             let short = giriSeasonTotals(siteID: site.id, seasonID: "season-a", seasonName: "", events: [event], notes: [note], requiredAnswerCount: 5)
             try check(short.averageVoteRate == all.averageVoteRate && !short.droppedLowerSamples, "below the required count every answer is averaged")
+            // 内訳：平均の元にした回答をすべて残し、上位に入らなかった回答は「平均に入れていない」にする。
+            let countedTexts = top.samples.filter(\.counted).compactMap { sample in note.answerRecords.first { $0.id == sample.answerID }?.text }
+            try check(top.samples.count == 3 && top.samples.filter(\.counted).count == top.countedSampleCount && Set(countedTexts) == ["高い", "中"]
+                      && top.samples.allSatisfy { $0.noteID == note.id && $0.eventID == event.id && $0.isAnswer },
+                      "the breakdown keeps every sample and marks the ones left out of the top average")
+            try check(all.samples.count == 3 && all.samples.allSatisfy(\.counted) && all.countedSampleCount == 3, "without a required count every sample is counted")
 
             let ruleDirectory = temp.appendingPathComponent("rules", isDirectory: true)
             let ruleStore = GiriStore(directory: ruleDirectory)
