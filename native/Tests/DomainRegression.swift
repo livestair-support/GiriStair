@@ -1986,6 +1986,158 @@ struct DomainRegression {
             try check(roundtrip.stageBoards == plain.stageBoards && roundtrip.sideResults == plain.sideResults && roundtrip.sideResults[0].kindTitle == "ミニトナメ", "boards and side results roundtrip")
         }
 
+        // 0.38 大会全体の記録（組み合わせの点・結果）・通過の条件・ルールの段階の ID（架空の名前だけ）。
+        do {
+            func keys(_ value: some Encodable) throws -> Set<String> {
+                Set((try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]).keys)
+            }
+            // 以前の版の組み合わせ・段階・ルールの段階はそのまま読め、新しいキーを書かない。
+            let legacyBlock = try JSONDecoder().decode(GiriBoardBlock.self, from: Data(#"{"id":"b1","name":"Aブロック","members":["いぬ","ねこ"],"winners":["いぬ"]}"#.utf8))
+            try check(legacyBlock.entries.isEmpty && legacyBlock.roundID == nil && legacyBlock.winners == ["いぬ"], "an old block reads without points or laps")
+            try check(try keys(legacyBlock) == ["id", "name", "members", "winners"], "an old block is written with the same keys")
+            try check(try keys(GiriStageBoard(id: "s1", blocks: [legacyBlock])) == ["id", "blocks"], "a board without the automatic mark has no origin key")
+            let legacyStage = try JSONDecoder().decode(ResultStage.self, from: Data(#"{"id":"st","name":"予選"}"#.utf8))
+            let legacyStageKeys = try keys(legacyStage)
+            let plainRuleStageKeys = try keys(GiriRuleStage(name: "予選"))
+            try check(legacyStage.ruleStageID == nil && !legacyStageKeys.contains("ruleStageID"), "an old stage has no rule stage link")
+            try check(!plainRuleStageKeys.contains("advanceClauses"), "a rule stage without detailed conditions keeps its keys")
+
+            // 往復で同じになる。
+            var entry = GiriBoardEntry(name: "いぬ"); entry.points = [3, nil]; entry.total = 9; entry.placement = 1
+            entry.result = GiriBoardEntryResult.advanced.rawValue; entry.advanceReason = GiriAdvanceReason.block.rawValue; entry.memo = "めも"
+            var lapBlock = legacyBlock; lapBlock.roundID = "lap2"; lapBlock.entries = [entry]
+            let autoBoard = GiriStageBoard(id: "s1", blocks: [lapBlock], origin: "auto")
+            try check(try JSONDecoder().decode(GiriStageBoard.self, from: JSONEncoder().encode(autoBoard)) == autoBoard, "board points, laps and the automatic mark round-trip")
+            var linked = legacyStage; linked.ruleStageID = "rs1"
+            try check(try JSONDecoder().decode(ResultStage.self, from: JSONEncoder().encode(linked)) == linked, "the rule stage link round-trips")
+            var clauseStage = GiriRuleStage(name: "予選")
+            clauseStage.advanceClauses = [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1),
+                                          GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.topFraction.rawValue, fraction: "1/3",
+                                                            rounding: "floor", threshold: 5, excludeAlreadyAdvanced: true, destination: "repechage", tieBreak: "再投票")]
+            try check(try JSONDecoder().decode(GiriRuleStage.self, from: JSONEncoder().encode(clauseStage)) == clauseStage, "detailed advance conditions round-trip")
+            let blankEntryKeys = try keys(GiriBoardEntry(name: "ねこ"))
+            try check(blankEntryKeys == ["id", "name"], "an entry writes only what was entered")
+
+            // 合計・組の順位（同点は同じ順位、点が欠けていれば暫定、公式の順位を優先）。
+            var pointsOnly = GiriBoardEntry(name: "x"); pointsOnly.points = [3, 4]
+            var partial = pointsOnly; partial.points = [3, nil]
+            var manualTotal = partial; manualTotal.total = 10
+            try check(pointsOnly.effectiveTotal == 7 && partial.effectiveTotal == nil && manualTotal.effectiveTotal == 10, "a total comes from every prompt's points or the typed total")
+            func scored(_ name: String, _ total: Double?) -> GiriBoardEntry { var value = GiriBoardEntry(name: name); value.total = total; return value }
+            var block = GiriBoardBlock(name: "Aブロック", members: ["あ", "い", "う"])
+            block.entries = [scored("あ", 10), scored("い", 12), scored("う", 10)]
+            let ranking = giriBoardBlockRanking(block)
+            try check(ranking.isComplete && ranking.standings.map(\.name) == ["い", "あ", "う"] && ranking.standings.map(\.rank) == [1, 2, 2], "ties share a rank")
+            var missing = block; missing.members.append("え")
+            let provisional = giriBoardBlockRanking(missing)
+            try check(!provisional.isComplete && provisional.standings.last?.name == "え" && provisional.standings.last?.rank == nil, "a missing score makes the ranking provisional")
+            var official = block; official.entries[0].placement = 1
+            try check(giriBoardBlockRanking(official).standings.first { $0.name == "あ" }?.isOfficial == true, "an official placement is kept")
+
+            // 例5：各組の上位1人と、それ以外の全体の上位2人が通過。
+            var blockA = GiriBoardBlock(name: "A", members: ["a1", "a2", "a3"]); blockA.entries = [scored("a1", 10), scored("a2", 8), scored("a3", 5)]
+            var blockB = GiriBoardBlock(name: "B", members: ["b1", "b2", "b3"]); blockB.entries = [scored("b1", 9), scored("b2", 7), scored("b3", 6)]
+            let twoBlocks = GiriStageBoard(id: "q", blocks: [blockA, blockB])
+            let mixed = [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1),
+                         GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.top.rawValue, count: 2, excludeAlreadyAdvanced: true)]
+            let evaluation = giriAdvanceCandidates(twoBlocks, clauses: mixed)
+            try check(evaluation.isComplete && evaluation.candidates.filter { $0.result == .advanced }.map(\.name) == ["a1", "b1", "a2", "b2"]
+                      && evaluation.candidates.filter { $0.result == .eliminated }.map(\.name).sorted() == ["a3", "b3"]
+                      && evaluation.candidate(for: "a2")?.reason == .overall && evaluation.candidate(for: "b1")?.reason == .block,
+                      "block winners plus the best of the rest advance")
+            try check(giriAdvanceClausesText(mixed) == "各組の上位1人＋それ以外の全体の上位2人", "advance conditions are described in order")
+            var ruleWithClauses = GiriRuleStage(name: "予選"); ruleWithClauses.advanceClauses = mixed; ruleWithClauses.advanceCount = 3
+            try check(ruleWithClauses.advanceText == "各組の上位1人＋それ以外の全体の上位2人", "detailed conditions replace the simple text")
+
+            // 割合の端数・同点・点の欠け・主催の発表・点のライン。
+            let half = GiriAdvanceClause(pick: GiriAdvancePick.topFraction.rawValue, fraction: "1/2")
+            var halfDown = half; halfDown.rounding = "floor"
+            var halfRound = half; halfRound.rounding = "round"
+            try check(half.fractionCount(of: 11) == 6 && halfDown.fractionCount(of: 11) == 5 && halfRound.fractionCount(of: 11) == 6, "fractions round up unless chosen otherwise")
+            var tied = blockA; tied.entries[1].total = 10
+            let tie = giriAdvanceCandidates(GiriStageBoard(id: "t", blocks: [tied]), clauses: [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1)])
+            try check(!tie.isComplete && tie.candidates.isEmpty && tie.notes.contains { $0.contains("同点") }, "a tie at the border is left to the user")
+            var gap = blockB; gap.entries.removeLast()
+            let incomplete = giriAdvanceCandidates(GiriStageBoard(id: "g", blocks: [blockA, gap]), clauses: [GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.top.rawValue, count: 2)])
+            try check(!incomplete.isComplete && !incomplete.candidates.contains { $0.result == .eliminated }, "missing points never eliminate anyone")
+            let announced = giriAdvanceCandidates(twoBlocks, clauses: [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1), GiriAdvanceClause(pick: GiriAdvancePick.manual.rawValue)])
+            try check(!announced.isComplete && announced.candidates.count == 2 && announced.candidates.allSatisfy { $0.result == .advanced }, "an organizer's decision leaves the rest undecided")
+            let line = giriAdvanceCandidates(twoBlocks, clauses: [GiriAdvanceClause(pick: GiriAdvancePick.atLeast.rawValue, threshold: 8)])
+            try check(line.isComplete && line.candidates.filter { $0.result == .advanced }.map(\.name) == ["a1", "a2", "b1"] && line.candidate(for: "a1")?.reason == .threshold,
+                      "a score line advances everyone above it")
+            let toRepechage = giriAdvanceCandidates(GiriStageBoard(id: "r", blocks: [blockA]), clauses: [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1),
+                                                                                                     GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 2, excludeAlreadyAdvanced: true, destination: "repechage")])
+            try check(toRepechage.candidate(for: "a2")?.result == .repechage && toRepechage.candidate(for: "a3")?.result == .repechage, "a repechage condition sends people to the repechage")
+
+            // 以前の上位○人：組が1つなら使い、2つ以上は推測しない。タイマンの対戦だけなら勝った人。
+            var simpleStage = ResultStage(); simpleStage.advanceCount = 2
+            try check(giriEffectiveAdvanceClauses(nil, stage: simpleStage, board: GiriStageBoard(id: "one", blocks: [blockA])).first?.count == 2, "a single block uses the old advance count")
+            try check(giriEffectiveAdvanceClauses(nil, stage: simpleStage, board: twoBlocks).isEmpty, "the scope of an old advance count is not guessed")
+            var match1 = GiriBoardBlock(name: "第1試合", members: ["m1", "m2"]); match1.entries = [scored("m1", 3), scored("m2", 5)]
+            let matches = GiriStageBoard(id: "m", blocks: [match1, GiriBoardBlock(name: "第2試合", members: ["m3", "m4"])])
+            let matchClauses = giriEffectiveAdvanceClauses(nil, stage: ResultStage(), board: matches)
+            let matchEvaluation = giriAdvanceCandidates(matches, clauses: matchClauses)
+            try check(matchClauses.first?.scopeValue == .match && matchEvaluation.candidate(for: "m2")?.result == .advanced && !matchEvaluation.isComplete,
+                      "one-on-one matches advance the winner of each scored match")
+
+            // 候補は結果が空の人にだけ入れ、勝ち上がりも合わせる。
+            var handled = twoBlocks; handled.blocks[0].entries[2].result = GiriBoardEntryResult.advanced.rawValue
+            let applied = giriBoardApplyingCandidates(handled, evaluation)
+            try check(applied.blocks[0].entries.map(\.result) == ["advanced", "advanced", "advanced"] && applied.blocks[0].winners == ["a1", "a2", "a3"]
+                      && applied.blocks[1].winners == ["b1", "b2"] && applied.blocks[1].entries[2].result == "eliminated",
+                      "candidates fill only empty results and update the winners")
+            let toggled = giriBoardTogglingWinner(applied.blocks[1], name: "b2")
+            try check(toggled.winners == ["b1"] && toggled.entries[1].result == "eliminated", "removing a crown turns an entered result into elimination")
+
+            // 動かした人の点は人について動き、組の中の順位・結果は外す。
+            let rows = giriBoardRows(applied.blocks)
+            var moved = rows; moved.removeAll { $0 == .member("a3") }; moved.append(.member("a3"))
+            let rebuilt = giriBoardBlocks(rows: moved, previous: applied.blocks)
+            let movedEntry = rebuilt[1].entries.first { $0.name == "a3" }
+            try check(rebuilt[1].members.last == "a3" && movedEntry?.total == 5 && movedEntry?.result == "" && !rebuilt[0].entries.contains { $0.name == "a3" },
+                      "a moved person keeps points but not the old block's result")
+
+            // 自分の記録は組の点から空欄にだけ入れる。周ごとの組はその周に入れる。違う時は印を出す。
+            let isSelf: (String) -> Bool = { $0 == "わたし" }
+            var mine = GiriBoardBlock(name: "Cブロック", members: ["わたし", "は", "ひ"])
+            var own = scored("わたし", nil); own.points = [6]; own.result = GiriBoardEntryResult.advanced.rawValue
+            mine.entries = [own, scored("は", 4), scored("ひ", 8)]
+            var second = GiriBoardBlock(name: "Dブロック", members: ["わたし", "ふ"]); second.roundID = "lap-2"
+            var lapStage = ResultStage(); lapStage.name = "予選"; lapStage.laps = [StageLap(id: "lap-1", points: [nil]), StageLap(id: "lap-2", points: [nil])]
+            let filled = giriApplyingBoardRecords(GiriStageBoard(id: lapStage.id, blocks: [mine, second]), to: lapStage, isSelf: isSelf)
+            try check(filled.laps[0].points == [6] && filled.laps[0].placement == 2 && filled.laps[0].others.map(\.name) == ["は", "ひ"] && filled.outcome == .advanced
+                      && filled.laps[1].group == "Dブロック" && filled.laps[1].opponents == ["ふ"], "the board fills one's points, placement, opponents per lap and advancement")
+            var typed = lapStage; typed.laps[0].points = [4]; typed.laps[0].placement = 3
+            let kept = giriApplyingBoardRecords(GiriStageBoard(id: lapStage.id, blocks: [mine]), to: typed, isSelf: isSelf)
+            try check(kept.laps[0].points == [4] && kept.laps[0].placement == 3, "typed points and placements are not overwritten")
+            try check(giriBoardSelfMismatches(GiriStageBoard(id: lapStage.id, blocks: [mine]), stage: typed, isSelf: isSelf) == ["点", "順位"], "differences from one's own record are listed")
+            var flatStage = ResultStage(); flatStage.name = "予選"
+            let flat = giriApplyingBoardRecords(GiriStageBoard(id: flatStage.id, blocks: [mine]), to: flatStage, isSelf: isSelf)
+            try check(flat.points == 6 && flat.placement == 2 && flat.group == "Cブロック", "a stage without laps gets the total and placement")
+
+            // ルールの段階は ID で結ぶ（名前を変えても同じ段階）。ID がない旧データは名前で探す。
+            var renamedRule = GiriRule(kind: .live, scope: .tournament)
+            renamedRule.stages = [GiriRuleStage(id: "rs-q", name: "一次予選", advanceCount: 2), GiriRuleStage(id: "rs-f", name: "決勝")]
+            var byID = ResultStage(); byID.name = "予選"; byID.ruleStageID = "rs-q"
+            var byName = ResultStage(); byName.name = "決勝"
+            var stale = ResultStage(); stale.name = "決勝"; stale.ruleStageID = "old-rule-stage"
+            try check(giriRuleStage(for: byID, in: renamedRule)?.id == "rs-q" && giriRuleStage(for: byName, in: renamedRule)?.id == "rs-f"
+                      && giriRuleStage(for: stale, in: renamedRule)?.id == "rs-f", "rule stages are found by link first and by name otherwise")
+            let relinked = giriLinkingRuleStages([byID, byName, stale], rule: renamedRule)
+            try check(relinked.map(\.ruleStageID) == ["rs-q", "rs-f", "rs-f"], "unlinked and stale stages are linked by name")
+            try check(giriRuleStageResults(renamedRule).map(\.ruleStageID) == ["rs-q", "rs-f"] && giriAddingRuleStages(renamedRule, to: []).map(\.ruleStageID) == ["rs-q", "rs-f"],
+                      "stages made from a rule carry the link")
+            try check(giriFillingStage(byName, from: renamedRule.stages[1]).ruleStageID == "rs-f", "filling a stage from the rule links it")
+            byID.placement = 2
+            try check(giriAutoOutcome(byID, rule: renamedRule) == .advanced, "the linked rule stage decides the outcome even when renamed")
+            var clauseRule = renamedRule; clauseRule.stages[0].advanceClauses = [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1)]
+            try check(giriAutoOutcome(byID, rule: clauseRule) == .eliminated, "a single block condition decides from one's placement")
+            clauseRule.stages[0].advanceClauses = mixed
+            try check(giriAutoOutcome(byID, rule: clauseRule) == nil, "conditions across blocks need the board")
+            var badRule = renamedRule; badRule.stages[0].advanceClauses = [GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 0)]
+            try check((try? badRule.validate()) == nil, "an advance condition needs at least one person")
+        }
+
         // 0.25.1 the same person in both the participants and interested columns stays a participant.
         do {
             func cell(_ text: String, column: Int, row: Int) -> GiriOCRLine {
@@ -3218,6 +3370,7 @@ struct DomainRegression {
             event.tournamentResult = result
             var bout = KumiteBout(); bout.mains = [oldName]; bout.opponents = [oldName]; event.kumiteBouts = [bout]
             var block = GiriBoardBlock(); block.members = [oldName]; block.winners = [oldName]
+            block.entries = [GiriBoardEntry(name: oldName, members: [oldName])]
             event.stageBoards = [GiriStageBoard(id: stage.id, blocks: [block])]
             var side = GiriSideResult(); side.members = [oldName]; event.sideResults = [side]
             var pageSync = GiriParticipantSync()
@@ -3243,6 +3396,7 @@ struct DomainRegression {
             site.ruleHistory = [SiteRuleRevision(id: "revision", settings: settings, submissionDays: 7, votingDays: 7, recurrence: .weekly)]
             var tagDivision = GiriRuleTagDivision(); tagDivision.leagueDetails = [GiriRuleLeague()]
             var rule = GiriRule(); rule.stages = [GiriRuleStage()]; rule.leagueDetails = [GiriRuleLeague()]; rule.specialPlans = [GiriRuleSpecialPlan()]; rule.tagDivision = tagDivision
+            rule.stages[0].advanceClauses = [GiriAdvanceClause()]
 
             var document = GiriDocument()
             document.events = [event]; document.notes = [note]; document.players = [player]; document.onlineSites = [site]
@@ -3288,6 +3442,7 @@ struct DomainRegression {
                 "ResultStage.opponents", "ResultStage.advancedWith", "ResultStage.members", "ResultStage.absentMembers",
                 "StageLap.opponents", "StageOtherScore.name", "KumiteBout.mains", "KumiteBout.opponents",
                 "GiriBoardBlock.members", "GiriBoardBlock.winners", "GiriSideResult.members", "GiriGroup.members",
+                "GiriBoardEntry.name", "GiriBoardEntry.members",
                 "ThoughtNote.answerer", "ThoughtNote.promptAuthor", "AnswerRecord.answerer", "AnswerRecord.drafter",
                 "OnlineSite.tagPartner", "AppPreferences.selfName", "AppPreferences.selfAliases",
                 "ThoughtNote.coAuthors", "GiriPromptUse.intendedPlayers", "GiriPromptUse.actualPlayers", "GiriPromptReview.notablePlayers",
@@ -3314,6 +3469,10 @@ struct DomainRegression {
                 "ResultStage.name", "ResultStage.memo", "ResultStage.group", "ResultStage.lineup", "ResultStage.judging", "StageLap.group",
                 "GiriTeam.name", "TournamentStanding.teamName", "TournamentStanding.memo", "KumiteBout.outcome", "KumiteBout.memo",
                 "GiriBoardBlock.name", "GiriSideResult.kind", "GiriSideResult.title", "GiriSideResult.result", "GiriSideResult.memo",
+                "ResultStage.ruleStageID", "GiriStageBoard.origin", "GiriBoardBlock.roundID",
+                "GiriBoardEntry.id", "GiriBoardEntry.result", "GiriBoardEntry.advanceReason", "GiriBoardEntry.memo",
+                "GiriAdvanceClause.id", "GiriAdvanceClause.scope", "GiriAdvanceClause.pick", "GiriAdvanceClause.fraction",
+                "GiriAdvanceClause.rounding", "GiriAdvanceClause.destination", "GiriAdvanceClause.tieBreak",
                 "ThoughtNote.title", "ThoughtNote.body", "ThoughtNote.prompt", "ThoughtNote.answers", "ThoughtNote.imageDataBase64",
                 "ThoughtNote.answerCategory", "ThoughtNote.memo", "ThoughtNote.promptStyle", "ThoughtNote.url",
                 "AnswerRecord.text", "AnswerRecord.memo", "AnswerRecord.mark",

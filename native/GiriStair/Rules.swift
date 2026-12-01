@@ -728,7 +728,12 @@ struct GiriRuleEditor: View {
             }
         }
         .padding(.leading, 40)
-        GiriAdvanceRows(count: stage.advanceCount, fraction: stage.advanceFraction, accent: AppSectionAccent.ticket, title: "勝ち抜け")
+        // 0.38：詳しい条件（各組の上位＋全体の上位など）を決めた段階は、上位○人・割合の代わりにそちらを使う。
+        if stage.wrappedValue.advanceClauses.isEmpty {
+            GiriAdvanceRows(count: stage.advanceCount, fraction: stage.advanceFraction, accent: AppSectionAccent.ticket, title: "勝ち抜け")
+                .padding(.leading, 40)
+        }
+        GiriAdvanceClauseRows(stage: stage, accent: AppSectionAccent.ticket)
             .padding(.leading, 40)
         HStack(spacing: 12) {
             GiriEditorLabel("ほかの条件")
@@ -879,6 +884,120 @@ struct GiriAdvanceRows: View {
                 ForEach(giriAdvanceFractions, id: \.value) { Text("上位" + $0.title).tag($0.value) }
             } label: { GiriEditorLabel("割合") }
             .pickerStyle(.menu).tint(Color.primary)
+        }
+    }
+}
+
+/// 0.38：詳しい通過の条件（各組の上位・全体の上位・点のライン・敗者復活へ）。上から順に「または」でつなぐ。
+struct GiriAdvanceClauseRows: View {
+    @Binding var stage: GiriRuleStage
+    let accent: Color
+
+    var body: some View {
+        if stage.advanceClauses.isEmpty {
+            Button {
+                stage.advanceClauses = [firstClause]
+                stage.advanceCount = nil
+                stage.advanceFraction = nil
+            } label: { Label("詳しい条件にする（各組・全体・点のライン）", systemImage: "slider.horizontal.3").font(.subheadline) }
+            .buttonStyle(.borderless)
+            .tint(accentActionColor)
+        } else {
+            ForEach(Array(stage.advanceClauses.indices), id: \.self) { index in clauseRows(index) }
+            Button {
+                stage.advanceClauses.append(GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.top.rawValue, count: 1, excludeAlreadyAdvanced: true))
+            } label: { Label("条件を足す（または）", systemImage: "plus.circle").font(.subheadline) }
+            .buttonStyle(.borderless)
+            .tint(accentActionColor)
+        }
+    }
+
+    /// 上位○人・割合で決めていた段階は、それを「各組の」条件にして始める。
+    private var firstClause: GiriAdvanceClause {
+        if let count = stage.advanceCount { return GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: count) }
+        if let fraction = stage.advanceFraction { return GiriAdvanceClause(pick: GiriAdvancePick.topFraction.rawValue, fraction: fraction) }
+        return GiriAdvanceClause(pick: GiriAdvancePick.top.rawValue, count: 1)
+    }
+
+    private func clause(_ index: Int) -> Binding<GiriAdvanceClause> {
+        Binding(get: { stage.advanceClauses.indices.contains(index) ? stage.advanceClauses[index] : GiriAdvanceClause() },
+                set: { value in if stage.advanceClauses.indices.contains(index) { stage.advanceClauses[index] = value } })
+    }
+
+    /// 決め方を変えた時、人数・割合が空なら初期値を入れる。
+    private func pick(_ index: Int) -> Binding<String> {
+        Binding(get: { clause(index).wrappedValue.pick }, set: { (value: String) in
+            var updated = clause(index).wrappedValue
+            updated.pick = value
+            if value == GiriAdvancePick.top.rawValue && updated.count == nil { updated.count = 1 }
+            if value == GiriAdvancePick.topFraction.rawValue && updated.fraction == nil { updated.fraction = "1/2" }
+            clause(index).wrappedValue = updated
+        })
+    }
+
+    @ViewBuilder private func clauseRows(_ index: Int) -> some View {
+        let item = clause(index)
+        HStack(spacing: 8) {
+            Text("条件\(index + 1)").font(.subheadline.weight(.semibold))
+            Text(item.wrappedValue.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Spacer(minLength: 8)
+            Button(role: .destructive) {
+                if stage.advanceClauses.indices.contains(index) { stage.advanceClauses.remove(at: index) }
+            } label: { Image(systemName: "minus.circle") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("条件\(index + 1)を削除")
+        }
+        Picker(selection: item.scope) {
+            ForEach(GiriAdvanceScope.allCases) { (scope: GiriAdvanceScope) in Text(scope.title).tag(scope.rawValue) }
+        } label: { GiriEditorLabel("範囲") }
+        .pickerStyle(.menu).tint(Color.primary)
+        Picker(selection: pick(index)) {
+            ForEach(GiriAdvancePick.allCases) { (value: GiriAdvancePick) in Text(value.title).tag(value.rawValue) }
+        } label: { GiriEditorLabel("決め方") }
+        .pickerStyle(.menu).tint(Color.primary)
+        amountRows(item)
+        if item.wrappedValue.scopeValue == .overall {
+            Toggle(isOn: item.excludeAlreadyAdvanced) { GiriEditorLabel("ほかで通過した人を除く") }
+                .tint(accent)
+        }
+        Picker(selection: item.destination) {
+            Text("次の段階").tag("")
+            Text("敗者復活").tag("repechage")
+        } label: { GiriEditorLabel("進む先") }
+        .pickerStyle(.menu).tint(Color.primary)
+    }
+
+    @ViewBuilder private func amountRows(_ item: Binding<GiriAdvanceClause>) -> some View {
+        switch item.wrappedValue.pickValue {
+        case .top:
+            Stepper(value: Binding(get: { item.wrappedValue.count ?? 1 }, set: { (value: Int) in item.wrappedValue.count = value }), in: 1...500) {
+                HStack {
+                    GiriEditorLabel("人数")
+                    Spacer(minLength: 8)
+                    Text("上位\(item.wrappedValue.count ?? 1)人").font(.subheadline).monospacedDigit()
+                }
+            }
+        case .topFraction:
+            Picker(selection: Binding(get: { item.wrappedValue.fraction ?? "1/2" }, set: { (value: String) in item.wrappedValue.fraction = value })) {
+                ForEach(giriAdvanceFractions, id: \.value) { Text("上位" + $0.title).tag($0.value) }
+            } label: { GiriEditorLabel("割合") }
+            .pickerStyle(.menu).tint(Color.primary)
+            Picker(selection: item.rounding) {
+                Text("切り上げ").tag("")
+                Text("切り捨て").tag(GiriAdvanceRounding.floor.rawValue)
+                Text("四捨五入").tag(GiriAdvanceRounding.round.rawValue)
+            } label: { GiriEditorLabel("端数") }
+            .pickerStyle(.menu).tint(Color.primary)
+        case .atLeast:
+            HStack(spacing: 8) {
+                GiriEditorLabel("点のライン")
+                Spacer(minLength: 8)
+                TextField("未入力", value: item.threshold, format: .number)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 100)
+                Text("点以上").foregroundStyle(.secondary)
+            }
+        case .winner, .manual:
+            EmptyView()
         }
     }
 }

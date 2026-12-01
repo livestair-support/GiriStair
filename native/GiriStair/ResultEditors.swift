@@ -233,6 +233,9 @@ struct GiriResultEntry: View {
     @State private var boards: [GiriStageBoard] = []
     @State private var originalBoards: [GiriStageBoard] = []
     @State private var boardStageID: String?
+    /// 0.38：結果入力の入口を選んだか。「最終結果だけ」を選んだ時は、最終結果を上に出す。
+    @State private var entryChosen = false
+    @State private var finalFirst = false
 
 
     private var event: GiriEvent? { store.events.first { $0.id == eventID } }
@@ -244,11 +247,7 @@ struct GiriResultEntry: View {
             if let event {
                 eventSection(event)
                 if event.isSelfPlayer {
-                    // 0.34：ルール（段階の形）と結果の読み取り・段階の結果を分ける。
-                    ruleSection(event)
-                    readingSection(event)
-                    stageListSection(event)
-                    finalSection(event)
+                    selfPlayerSections(event)
                 } else {
                     // 主催・観覧などで出ていない大会は、上位成績だけを残す（戦績には数えない）。
                     Section {
@@ -349,6 +348,84 @@ struct GiriResultEntry: View {
         }) { action in
             NavigationStack { GiriNextRoundEditor(eventID: eventID, sameStage: action.isSameStage, presetName: action.name) }
         }
+    }
+
+    /// 0.34：ルール（段階の形）と結果の読み取り・段階の結果を分ける。
+    /// 0.38：最初に入口（最終結果だけ・自分の結果・組み合わせ・全体）を出す。
+    @ViewBuilder private func selfPlayerSections(_ event: GiriEvent) -> some View {
+        entrySection(event)
+        if finalFirst { finalSection(event) }
+        ruleSection(event)
+        readingSection(event)
+        stageListSection(event)
+        if !finalFirst { finalSection(event) }
+    }
+
+    /// 0.38：まだ何も入れていない大会は、分かっていることから入れる入口を出す。どれから入れても同じ大会の記録になる。
+    @ViewBuilder private func entrySection(_ event: GiriEvent) -> some View {
+        if !entryChosen && initialRoundID == nil && initialStageID == nil && !hasAnyResult {
+            Section {
+                AppCardSectionTitle(title: "分かっていることから入れる", systemImage: "square.and.pencil", accentColor: AppSectionAccent.ticket,
+                                    infoTitle: "入れ方について",
+                                    infoMessage: "どこから入れても同じ大会の記録になります。最終結果だけ入れて、あとから段階や組み合わせを足せます。")
+                    .listRowSeparator(.hidden)
+                entryButton("最終結果だけ", caption: "優勝・ベスト8・予選敗退など", systemImage: "trophy") {
+                    entryChosen = true
+                    finalFirst = true
+                }
+                entryButton("自分の結果", caption: "段階ごとの組・相手・点・通過", systemImage: "person") {
+                    entryChosen = true
+                    closeAfterSave = false
+                    editingStageID = firstOwnStageID(event)
+                }
+                if event.eventFormat != .onlineLong && event.eventFormat != .onlineShort {
+                    entryButton("組み合わせ・全体", caption: "全員の組・点・勝ち上がり", systemImage: "square.grid.2x2") {
+                        entryChosen = true
+                        boardStageID = firstWideStageID(event)
+                    }
+                }
+            }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
+        }
+    }
+
+    private func entryButton(_ title: String, caption: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage).foregroundStyle(accentActionColor).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    Text(caption).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 結果・順位・上位成績・組み合わせのどれかが入っているか。
+    private var hasAnyResult: Bool {
+        result.hasRecord || placement != nil || !standings.isEmpty || boards.contains { !$0.blocks.isEmpty } || !existing.isEmpty
+    }
+
+    /// 自分の結果の入口：ネットの日程のある大会は最初の回、それ以外は最初の段階（なければ足す）。
+    private func firstOwnStageID(_ event: GiriEvent) -> String {
+        if event.eventFormat.hasOnlineRounds, let round = result.stages.first(where: { $0.roundId != nil }) { return round.id }
+        return firstWideStageID(event)
+    }
+
+    /// 段階全体の記録の最初（なければ「予選」を足す。保存するまで記録にはしない）。
+    private func firstWideStageID(_ event: GiriEvent) -> String {
+        if let first = orderedWide(event).first { return first.id }
+        var stage = ResultStage()
+        stage.name = "予選"
+        stage.judging = event.judging
+        if event.knockout { stage.lineup = "タイマン" }
+        if !event.eventFormat.hasOnlineRounds { stage.laps = giriNormalizedLaps(stage, lapCount: 1) }
+        result.stages.append(stage)
+        existing.insert(stage.id)
+        return stage.id
     }
 
     /// 0.25：組み合わせの編集画面と、組み合わせから自分の記録を入れる処理（本体の修飾子を短くするため分ける）。
@@ -467,8 +544,11 @@ struct GiriResultEntry: View {
             result.stages.append(first)
             return
         }
+        // 0.38：ルールを選び直した時は、前のルールの段階に結んだ ID を名前で結び直す。
+        let linked = giriLinkingRuleStages(result.stages, rule: rule)
+        if linked != result.stages { result.stages = linked }
         for index in result.stages.indices where result.stages[index].roundId == nil {
-            guard let ruleStage = giriRuleStage(for: result.stages[index].name, in: rule) else { continue }
+            guard let ruleStage = giriRuleStage(for: result.stages[index], in: rule) else { continue }
             let filled = giriFillingStage(result.stages[index], from: ruleStage)
             if filled != result.stages[index] { result.stages[index] = filled }
         }
@@ -543,6 +623,7 @@ struct GiriResultEntry: View {
                 sourceTitle: fromPrevious ? "「\(wide[index - 1].name)」の勝ち上がり" : "参加者",
                 knockout: event.knockout,
                 nextStageName: index + 1 < wide.count ? wide[index + 1].name : giriEditorNextStage(stage.name, live: !event.eventFormat.hasOnlineRounds),
+                ruleStage: store.appliedRule(for: event).flatMap { giriRuleStage(for: stage, in: $0) },
                 onAdvance: { winners in advanceBoard(from: stageID, winners: winners, event: event) })
         }
     }
@@ -565,7 +646,8 @@ struct GiriResultEntry: View {
             existing.insert(stage.id)
             next = stage
         }
-        let board = GiriStageBoard(id: next.id, blocks: giriBoardBlocks(members: winners, size: giriBoardBlockSize(next, knockout: event.knockout)))
+        // 0.38：自動で組んだ組み合わせには印を付ける（組み合わせの画面で確かめるか直すと外す）。
+        let board = GiriStageBoard(id: next.id, blocks: giriBoardBlocks(members: winners, size: giriBoardBlockSize(next, knockout: event.knockout)), origin: "auto")
         if let position = boards.firstIndex(where: { $0.id == next.id }) { boards[position] = board } else { boards.append(board) }
     }
 
@@ -583,11 +665,23 @@ struct GiriResultEntry: View {
         let board = boards.first { $0.id == stage.id }
         let blocks = board?.blocks.count ?? 0
         let winners = board.map(giriBoardWinners)?.count ?? 0
+        // 0.38：組み合わせの自分の点・順位・結果が、自分の記録と違う時は印を出す（自動では直さない）。
+        let mismatches = board.map { giriBoardSelfMismatches($0, stage: stage, isSelf: store.preferences.isSelf) } ?? []
+        let automatic = board?.origin == "auto" && blocks > 0
         return Button { boardStageID = stage.id } label: {
             HStack(spacing: 8) {
                 Image(systemName: "square.grid.2x2").foregroundStyle(accentActionColor).frame(width: 22)
-                Text(blocks == 0 ? "組み合わせを作る" : "組み合わせ \(blocks)組・勝ち上がり\(winners)人").font(.subheadline)
-                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(blocks == 0 ? "組み合わせを作る" : "組み合わせ \(blocks)組・勝ち上がり\(winners)人").font(.subheadline)
+                        .foregroundStyle(.primary)
+                    if automatic {
+                        Text("自動で組んだ（未確認）").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !mismatches.isEmpty {
+                        Label("自分の記録と違う：" + mismatches.joined(separator: "・"), systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
@@ -1333,6 +1427,8 @@ struct GiriResultEntry: View {
                 result.stages[index].laps = giriNormalizedLaps(result.stages[index], lapCount: 1)
             }
         }
+        // 0.38：ルールの段階と ID で結んでいない段階を、名前で結ぶ（保存した時に書く。開いただけでは変更にしない）。
+        if let rule = store.appliedRule(for: event) { result.stages = giriLinkingRuleStages(result.stages, rule: rule) }
         autoFinal = false
         originalResult = result
         originalPlacement = placement
@@ -1809,7 +1905,7 @@ struct GiriStageEditor: View {
     /// 0.32：大会のルールのこの段階の勝ち抜け（上位半数など）。
     private var ruleAdvanceText: String? {
         guard stage.effectiveKind != .final, let rule = store.appliedRule(for: event),
-              let ruleStage = giriRuleStage(for: stage.name, in: rule) else { return nil }
+              let ruleStage = giriRuleStage(for: stage, in: rule) else { return nil }
         return ruleStage.advanceText
     }
 

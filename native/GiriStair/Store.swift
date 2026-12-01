@@ -1464,6 +1464,11 @@ func giriMapPersonNames(in event: inout GiriEvent, _ transform: (String) -> Stri
         for block in event.stageBoards[board].blocks.indices {
             event.stageBoards[board].blocks[block].members = event.stageBoards[board].blocks[block].members.map(transform)
             event.stageBoards[board].blocks[block].winners = event.stageBoards[board].blocks[block].winners.map(transform)
+            // 0.38：組の出場者ごとの記録（名前・チームのメンバー）。
+            for entry in event.stageBoards[board].blocks[block].entries.indices {
+                event.stageBoards[board].blocks[block].entries[entry].name = transform(event.stageBoards[board].blocks[block].entries[entry].name)
+                event.stageBoards[board].blocks[block].entries[entry].members = event.stageBoards[board].blocks[block].entries[entry].members.map(transform)
+            }
         }
     }
     for item in event.sideResults.indices {
