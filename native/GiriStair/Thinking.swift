@@ -23,10 +23,13 @@ struct GiriThoughtCreation: Identifiable {
 struct GiriThinkingView: View {
     @EnvironmentObject private var store: GiriStore
     @EnvironmentObject private var navigation: GiriNavigation
+    /// 上部の「お題作成｜回答」で切り替える。
     @State private var promptMode = false
     @State private var selectedFormat: EventFormat = .onlineLong
     @State private var didInitializeFormat = false
-    @State private var search = ""
+    /// 検索はモードごとに別に持つ（切り替えても消えない）。
+    @State private var answerSearch = ""
+    @State private var promptSearch = ""
     @State private var path: [GiriThoughtDestination] = []
     @State private var usedFilter = "all"
     @State private var editing: ThoughtNote?
@@ -42,7 +45,12 @@ struct GiriThinkingView: View {
             TimelineView(.periodic(from: .now, by: 60)) { timeline in
                 thoughtList(now: timeline.date)
             }
-            .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    pageHeader
+                    modePicker
+                }
+            }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $editing) { note in
                 NavigationStack { GiriThoughtEditor(note: note) }
@@ -87,6 +95,10 @@ struct GiriThinkingView: View {
         .onChange(of: navigation.thoughtDestination) { _, _ in consumeDestination() }
         .onChange(of: store.preferences.visibleFormatOrder) { previous, next in
             if selectedFormat == previous.first || !next.contains(selectedFormat) { selectedFormat = next.first ?? .live }
+        }
+        // 見えなくなった方の検索欄にキーボードが残らないようにする（入力した文字は残す）。
+        .onChange(of: promptMode) { _, _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
@@ -138,10 +150,6 @@ struct GiriThinkingView: View {
         AppPageHeader(title: "お題/回答", systemImage: promptMode ? "lightbulb" : "text.bubble", accentColor: AppSectionAccent.memo)
             .overlay(alignment: .trailing) {
                 HStack(spacing: 10) {
-                    Button { promptMode.toggle() } label: {
-                        headerIcon(promptMode ? "text.bubble" : "lightbulb")
-                    }
-                    .accessibilityLabel(promptMode ? "回答モードに切り替える" : "お題モードに切り替える")
                     Button { creating = newCreation() } label: { headerIcon("plus") }
                         .accessibilityLabel(promptMode ? "お題を作る" : "お題・回答を記録する")
                         .contextMenu {
@@ -151,6 +159,21 @@ struct GiriThinkingView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, 18)
             }
+    }
+
+    /// 常に見える「お題作成｜回答」の切り替え。LiveStair の一覧の上部と同じ標準の分段で、見出しと同じ背景に置く。
+    private var modePicker: some View {
+        Picker("お題作成・回答の切り替え", selection: $promptMode) {
+            Text("お題作成").tag(true)
+            Text("回答").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .tint(AppSectionAccent.memo)
+        .accessibilityIdentifier("thought-mode-tabs")
+        .padding(.horizontal, 18)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity)
+        .background(appHeaderColor)
     }
 
     private func headerIcon(_ name: String) -> some View {
@@ -178,12 +201,25 @@ struct GiriThinkingView: View {
         }?.id
     }
 
+    /// モードごとに一覧を別に持ち、切り替えてもそれぞれのスクロール位置を残す。
+    /// 見えていない方は、押す・読み上げの対象にしない。
     private func thoughtList(now: Date) -> some View {
-        ScrollView {
+        ZStack {
+            modeList(prompt: false, now: now)
+            modeList(prompt: true, now: now)
+        }
+        .background(appBackgroundColor)
+    }
+
+    private func modeList(prompt: Bool, now: Date) -> some View {
+        let isActive = prompt == promptMode
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                filters
-                    .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 12)
-                if promptMode {
+                Group {
+                    if prompt { promptFilters } else { answerFilters }
+                }
+                .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 12)
+                if prompt {
                     promptContent
                 } else if selectedFormat == .onlineLong {
                     longContent(now: now)
@@ -194,24 +230,30 @@ struct GiriThinkingView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(appBackgroundColor)
+        .opacity(isActive ? 1 : 0)
+        .allowsHitTesting(isActive)
+        .accessibilityHidden(!isActive)
     }
 
-    private var filters: some View {
+    private var answerFilters: some View {
         VStack(spacing: 12) {
-            if promptMode {
-                HStack {
-                    Text("使用状況").font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("使用状況", selection: $usedFilter) {
-                        Text("すべて").tag("all")
-                        Text("未使用").tag("unused")
-                        Text("使用済み").tag("used")
-                    }.labelsHidden().pickerStyle(.menu).tint(.primary)
-                }
-            } else {
-                GiriFormatPicker(selection: $selectedFormat, formats: store.preferences.visibleFormatOrder, identifier: "thought-format-tabs")
+            GiriFormatPicker(selection: $selectedFormat, formats: store.preferences.visibleFormatOrder, identifier: "thought-format-tabs")
+            AppSearchField(text: $answerSearch, placeholder: "お題・回答・回答者・作題者・会を検索")
+        }
+    }
+
+    private var promptFilters: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("使用状況").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Picker("使用状況", selection: $usedFilter) {
+                    Text("すべて").tag("all")
+                    Text("未使用").tag("unused")
+                    Text("使用済み").tag("used")
+                }.labelsHidden().pickerStyle(.menu).tint(.primary)
             }
-            AppSearchField(text: $search, placeholder: promptMode ? "お題・メモを検索" : "お題・回答・回答者・作題者・会を検索")
+            AppSearchField(text: $promptSearch, placeholder: "お題・メモを検索")
         }
     }
 
@@ -225,14 +267,14 @@ struct GiriThinkingView: View {
 
     @ViewBuilder private var promptContent: some View {
         let prompts = store.notes.filter {
-            $0.kind == .prompts && (usedFilter == "all" || $0.used == (usedFilter == "used")) && thoughtSearchMatches($0, event: eventFor($0), query: search)
+            $0.kind == .prompts && (usedFilter == "all" || $0.used == (usedFilter == "used")) && thoughtSearchMatches($0, event: eventFor($0), query: promptSearch)
         }.sorted { $0.updatedAt > $1.updatedAt }
         thoughtSectionHeading("保存したお題", symbol: "lightbulb", count: prompts.count)
         if prompts.isEmpty {
-            emptyCard(search.isEmpty ? "お題がありません" : "該当する記録がありません", symbol: "lightbulb")
+            emptyCard(promptSearch.isEmpty ? "お題がありません" : "該当する記録がありません", symbol: "lightbulb")
         }
         ForEach(prompts) { note in noteRow(note) }
-        let free = store.notes.filter { $0.kind == .free && thoughtSearchMatches($0, event: eventFor($0), query: search) }
+        let free = store.notes.filter { $0.kind == .free && thoughtSearchMatches($0, event: eventFor($0), query: promptSearch) }
             .sorted { $0.updatedAt > $1.updatedAt }
         if !free.isEmpty {
             thoughtSectionHeading("自由メモ", symbol: "square.and.pencil", count: free.count)
@@ -243,7 +285,7 @@ struct GiriThinkingView: View {
     @ViewBuilder private func longContent(now: Date) -> some View {
         let postings = activePostingGroups(now: now)
         let activeIDs = Set(postings.flatMap { $0.notes.map(\.id) })
-        let matched = formatNotes(.onlineLong).filter { !activeIDs.contains($0.id) && thoughtSearchMatches($0, event: eventFor($0), query: search) }
+        let matched = formatNotes(.onlineLong).filter { !activeIDs.contains($0.id) && thoughtSearchMatches($0, event: eventFor($0), query: answerSearch) }
         // 0.23：履歴は並びを選べる（参加していないお題は下に分けたまま）。
         let history = giriParticipationOrdered(giriSortedThoughtHistory(matched, order: GiriThoughtHistoryOrder(rawValue: historyOrder) ?? .newest) { thoughtNoteDate($0, event: eventFor($0)) })
         thoughtSectionHeading("投稿中のお題", symbol: "clock", count: postings.reduce(0) { $0 + max(1, $1.notes.count) })
@@ -255,14 +297,14 @@ struct GiriThinkingView: View {
         }
         historyHeading(count: history.count)
         if history.isEmpty {
-            emptyCard(search.isEmpty ? "回答の記録がありません" : "該当する記録がありません", symbol: "text.bubble")
+            emptyCard(answerSearch.isEmpty ? "回答の記録がありません" : "該当する記録がありません", symbol: "text.bubble")
         }
         ForEach(history) { note in noteRow(note) }
     }
 
     /// 生・短考・スプシ系：会ごとにお題をまとめ、会に紐付けていない記録は下に出す。
     @ViewBuilder private var formatContent: some View {
-        if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if answerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let events = eventsWithNotes(selectedFormat)
             thoughtSectionHeading("会ごとのお題", symbol: "calendar", count: events.count)
             if events.isEmpty {
@@ -278,7 +320,7 @@ struct GiriThinkingView: View {
                 ForEach(loose) { note in noteRow(note) }
             }
         } else {
-            let matches = formatNotes(selectedFormat).filter { thoughtSearchMatches($0, event: eventFor($0), query: search) }
+            let matches = formatNotes(selectedFormat).filter { thoughtSearchMatches($0, event: eventFor($0), query: answerSearch) }
             thoughtSectionHeading("検索結果", symbol: "magnifyingglass", count: matches.count)
             if matches.isEmpty {
                 emptyCard("該当する記録がありません", symbol: "text.bubble")
