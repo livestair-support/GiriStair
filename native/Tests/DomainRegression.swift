@@ -2930,6 +2930,90 @@ struct DomainRegression {
             try check(giriNetResultRound(page, event: messy, notes: [existingNote], results: [])?.id == "q4", "the round is found from the prompt")
         }
 
+        // 0.37：お題の管理（完成状態・優先・タグ・使用予定と使用履歴・提供・振り返り）。
+        do {
+            // 以前の版の作ったお題（使用済みの印だけ）は、そのまま読めて「使用済み（回数不明）」になる。
+            let legacyPrompt = try GiriJSON.decode(Data(#"""
+            {"schemaVersion":1,"events":[],"notes":[{"id":"legacy-prompt","title":"昔のお題","kind":"prompts","createdAt":"2026-01-01T00:00:00.000000Z","updatedAt":"2026-01-01T00:00:00.000000Z","prompt":"昔のお題","used":true}]}
+            """#.utf8)).notes[0]
+            try check(legacyPrompt.isOwnPrompt && legacyPrompt.isPromptUsed && legacyPrompt.hasLegacyUseOnly && legacyPrompt.uses.isEmpty
+                      && legacyPrompt.promptDraftState == nil && !legacyPrompt.isStarred && legacyPrompt.promptUsageText == "使用済み",
+                      "an older used prompt reads as used without inventing a use record")
+
+            let fixedTime = Date(timeIntervalSince1970: 1_700_000_000)
+            var prompt = ThoughtNote(id: "library-prompt", title: "お題", kind: .prompts); prompt.prompt = "こんな〇〇は嫌だ"
+            prompt.createdAt = fixedTime; prompt.updatedAt = fixedTime
+            prompt.isStarred = true; prompt.draftState = GiriPromptDraftState.complete.rawValue; prompt.promptTags = ["季節", "定番"]
+            prompt.promptStyle = GiriPromptStyle.fill.rawValue
+            var hosted = GiriEvent(id: "library-host", title: "主催会A"); hosted.eventFormat = .live; hosted.eventDate = Date(timeIntervalSince1970: 1_800_000_000)
+            for (index, name) in ["A", "B", "C"].enumerated() {
+                var use = GiriPromptUse(); use.id = "use-\(name)"; use.state = GiriPromptUseState.used.rawValue
+                use.eventName = "会" + name; use.date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 86400)
+                use.createdAt = fixedTime; use.updatedAt = fixedTime
+                prompt.uses.append(use)
+            }
+            prompt = giriNoteAddingUse(prompt, eventID: hosted.id, order: 0, now: fixedTime)
+            prompt = giriNoteAddingUse(prompt, eventID: hosted.id, order: 1, now: fixedTime)
+            var provision = GiriPromptProvision(); provision.id = "prov-1"; provision.recipientName = "大会D"; provision.adoption = GiriPromptAdoption.adopted.rawValue
+            provision.createdAt = fixedTime
+            var unknownProvision = GiriPromptProvision(); unknownProvision.id = "prov-2"; unknownProvision.recipientName = "会F"
+            unknownProvision.createdAt = fixedTime
+            prompt.provisions = [provision, unknownProvision]
+            try check(prompt.usedPromptUses.count == 3 && prompt.plannedPromptUses.count == 1 && prompt.isPromptUsed && prompt.isPromptPlanned
+                      && prompt.promptUsageText == "使用済み 3回・使用予定", "one prompt keeps several uses and a single plan for the same meeting")
+            try check(prompt.promptProvisionText == "提供 2回・採用1・未確認1" && giriPromptProvisionKeys(prompt) == ["provided", "adopted", "unknown"],
+                      "provisions keep adoption separate from unknown results")
+            let roundTrip = try GiriJSON.decode(GiriJSON.encode(GiriDocument(events: [hosted], notes: [prompt, legacyPrompt])))
+            try check(roundTrip.notes.first { $0.id == prompt.id } == prompt, "prompt management fields survive saving and loading")
+            let plain = try JSONSerialization.jsonObject(with: GiriJSON.encode(GiriDocument(notes: [legacyPrompt]))) as? [String: Any]
+            let plainNote = (plain?["notes"] as? [[String: Any]])?.first
+            try check(plainNote.map { $0["uses"] == nil && $0["provisions"] == nil && $0["promptTags"] == nil && $0["isStarred"] == nil && $0["draftState"] == nil } == true,
+                      "unused management keys are not written, keeping older files unchanged")
+
+            let statistics = giriPromptStatistics([prompt, legacyPrompt])
+            try check(statistics.created == 2 && statistics.usedPrompts == 2 && statistics.useCount == 3 && statistics.legacyUsedOnly == 1
+                      && statistics.planned == 1 && statistics.providedPrompts == 1 && statistics.provisionCount == 2 && statistics.adopted == 1 && statistics.adoptionKnown == 1,
+                      "one prompt used three times counts once as created and three times as uses; unknown adoption is not in the rate")
+
+            var draft = ThoughtNote(id: "library-draft", title: "下書き", kind: .prompts); draft.draftState = GiriPromptDraftState.draft.rawValue
+            draft.imageDataBase64 = "aW1hZ2U="
+            var rejected = ThoughtNote(id: "library-rejected", title: "没", kind: .prompts); rejected.draftState = GiriPromptDraftState.rejected.rawValue
+            let library = [prompt, draft, rejected, legacyPrompt]
+            func ids(_ quick: GiriPromptQuickFilter, _ filter: GiriPromptFilter = GiriPromptFilter()) -> [String] {
+                library.filter { giriPromptMatches($0, quick: quick) && giriPromptMatches($0, filter: filter) }.map(\.id)
+            }
+            try check(ids(.all) == [prompt.id, draft.id, legacyPrompt.id] && ids(.starred) == [prompt.id] && ids(.unused) == [draft.id]
+                      && ids(.planned) == [prompt.id] && ids(.provided) == [prompt.id], "quick filters and hiding rejected prompts by default")
+            try check(ids(.all, GiriPromptFilter(includesShelved: true)).contains(rejected.id) && ids(.all, GiriPromptFilter(draftStates: [GiriPromptDraftState.rejected.rawValue])) == [rejected.id],
+                      "shelved prompts appear when asked for")
+            try check(ids(.all, GiriPromptFilter(styles: [GiriPromptStyle.fill.rawValue, GiriPromptStyle.image.rawValue])) == [prompt.id, draft.id]
+                      && ids(.all, GiriPromptFilter(styles: [GiriPromptStyle.image.rawValue], usage: ["unused"])) == [draft.id]
+                      && ids(.all, GiriPromptFilter(tags: ["定番"], hasImage: false)) == [prompt.id],
+                      "options in one group match any, groups combine with all")
+            try check(GiriPromptFilter(styles: ["fill"], tags: ["季節"], includesShelved: true).activeCount == 3, "the filter counts its active groups")
+            try check(giriPromptSearchMatches(prompt, query: "定番", events: []) && giriPromptSearchMatches(prompt, query: "大会D", events: [])
+                      && !giriPromptSearchMatches(draft, query: "大会D", events: []), "search covers tags and where a prompt was provided")
+            let byUse = giriSortedPrompts(library, sort: .useCount, events: [hosted]).map(\.id)
+            let byPlan = giriSortedPrompts(library, sort: .nextPlanned, events: [hosted]).map(\.id)
+            try check(byUse.first == prompt.id && byPlan.first == prompt.id && giriSortedPrompts(library, sort: .starred, events: []).first?.id == prompt.id,
+                      "prompts sort by use count, next plan and priority")
+
+            let set = giriPromptSet(eventID: hosted.id, notes: [prompt, draft])
+            try check(set.count == 1 && set.first?.noteID == prompt.id && set.first?.use.useState == .planned, "a meeting's prompt list collects the prompts planned for it")
+            var spare = giriNoteAddingUse(draft, eventID: hosted.id, order: 0)
+            spare.uses[0].isSpare = true
+            try check(giriPromptSet(eventID: hosted.id, notes: [spare, prompt]).map(\.noteID) == [prompt.id, draft.id], "spare prompts come after the main list")
+            try check(giriNormalizedPromptTags([" #季節 ", "季節", "", "＃新作"]) == ["季節", "新作"] && giriPromptTags(library) == ["季節", "定番"],
+                      "tags drop hash marks and duplicates")
+            try check(giriPromptUsePlace(prompt.uses[0], events: []) == "会A" && giriPromptUsePlace(prompt.plannedPromptUses[0], events: [hosted]) == "主催会A"
+                      && giriPromptUsePlace(prompt.plannedPromptUses[0], events: []) == "削除された会",
+                      "a use names its registered or unregistered meeting, and a deleted one")
+            try check(giriPromptRecordsDeleteNote(prompt) == "使用・提供の記録（6件）も消えます。" && giriPromptRecordsDeleteNote(draft).isEmpty,
+                      "deleting a prompt warns about its use and provision records")
+            var invalidReview = prompt; invalidReview.uses[0].review = GiriPromptReview(rating: 5)
+            try check((try? invalidReview.validate()) == nil, "review ratings stay between one and three")
+        }
+
         // 0.36: an event page read from its URL (TwiPla-like HTML with fictional names) uses the same reading as screenshots.
         // The title comes from the page title, X IDs from the links, and the waiting list becomes reserves.
         do {
@@ -3243,90 +3327,6 @@ struct DomainRegression {
             var hosted = GiriEvent(title: "団体の会"); hosted.organizer = oldName; hosted.organizerIsGroup = true
             giriMapPersonNames(in: &hosted) { playerSearchKey($0) == oldKey ? "新名の人" : $0 }
             try check(hosted.organizer == oldName, "a group organizer keeps its name when a player is renamed")
-        }
-
-        // 0.37：お題の管理（完成状態・優先・タグ・使用予定と使用履歴・提供・振り返り）。
-        do {
-            // 以前の版の作ったお題（使用済みの印だけ）は、そのまま読めて「使用済み（回数不明）」になる。
-            let legacyPrompt = try GiriJSON.decode(Data(#"""
-            {"schemaVersion":1,"events":[],"notes":[{"id":"legacy-prompt","title":"昔のお題","kind":"prompts","createdAt":"2026-01-01T00:00:00.000000Z","updatedAt":"2026-01-01T00:00:00.000000Z","prompt":"昔のお題","used":true}]}
-            """#.utf8)).notes[0]
-            try check(legacyPrompt.isOwnPrompt && legacyPrompt.isPromptUsed && legacyPrompt.hasLegacyUseOnly && legacyPrompt.uses.isEmpty
-                      && legacyPrompt.promptDraftState == nil && !legacyPrompt.isStarred && legacyPrompt.promptUsageText == "使用済み",
-                      "an older used prompt reads as used without inventing a use record")
-
-            let fixedTime = Date(timeIntervalSince1970: 1_700_000_000)
-            var prompt = ThoughtNote(id: "library-prompt", title: "お題", kind: .prompts); prompt.prompt = "こんな〇〇は嫌だ"
-            prompt.createdAt = fixedTime; prompt.updatedAt = fixedTime
-            prompt.isStarred = true; prompt.draftState = GiriPromptDraftState.complete.rawValue; prompt.promptTags = ["季節", "定番"]
-            prompt.promptStyle = GiriPromptStyle.fill.rawValue
-            var hosted = GiriEvent(id: "library-host", title: "主催会A"); hosted.eventFormat = .live; hosted.eventDate = Date(timeIntervalSince1970: 1_800_000_000)
-            for (index, name) in ["A", "B", "C"].enumerated() {
-                var use = GiriPromptUse(); use.id = "use-\(name)"; use.state = GiriPromptUseState.used.rawValue
-                use.eventName = "会" + name; use.date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 86400)
-                use.createdAt = fixedTime; use.updatedAt = fixedTime
-                prompt.uses.append(use)
-            }
-            prompt = giriNoteAddingUse(prompt, eventID: hosted.id, order: 0, now: fixedTime)
-            prompt = giriNoteAddingUse(prompt, eventID: hosted.id, order: 1, now: fixedTime)
-            var provision = GiriPromptProvision(); provision.id = "prov-1"; provision.recipientName = "大会D"; provision.adoption = GiriPromptAdoption.adopted.rawValue
-            provision.createdAt = fixedTime
-            var unknownProvision = GiriPromptProvision(); unknownProvision.id = "prov-2"; unknownProvision.recipientName = "会F"
-            unknownProvision.createdAt = fixedTime
-            prompt.provisions = [provision, unknownProvision]
-            try check(prompt.usedPromptUses.count == 3 && prompt.plannedPromptUses.count == 1 && prompt.isPromptUsed && prompt.isPromptPlanned
-                      && prompt.promptUsageText == "使用済み 3回・使用予定", "one prompt keeps several uses and a single plan for the same meeting")
-            try check(prompt.promptProvisionText == "提供 2回・採用1・未確認1" && giriPromptProvisionKeys(prompt) == ["provided", "adopted", "unknown"],
-                      "provisions keep adoption separate from unknown results")
-            let roundTrip = try GiriJSON.decode(GiriJSON.encode(GiriDocument(events: [hosted], notes: [prompt, legacyPrompt])))
-            try check(roundTrip.notes.first { $0.id == prompt.id } == prompt, "prompt management fields survive saving and loading")
-            let plain = try JSONSerialization.jsonObject(with: GiriJSON.encode(GiriDocument(notes: [legacyPrompt]))) as? [String: Any]
-            let plainNote = (plain?["notes"] as? [[String: Any]])?.first
-            try check(plainNote.map { $0["uses"] == nil && $0["provisions"] == nil && $0["promptTags"] == nil && $0["isStarred"] == nil && $0["draftState"] == nil } == true,
-                      "unused management keys are not written, keeping older files unchanged")
-
-            let statistics = giriPromptStatistics([prompt, legacyPrompt])
-            try check(statistics.created == 2 && statistics.usedPrompts == 2 && statistics.useCount == 3 && statistics.legacyUsedOnly == 1
-                      && statistics.planned == 1 && statistics.providedPrompts == 1 && statistics.provisionCount == 2 && statistics.adopted == 1 && statistics.adoptionKnown == 1,
-                      "one prompt used three times counts once as created and three times as uses; unknown adoption is not in the rate")
-
-            var draft = ThoughtNote(id: "library-draft", title: "下書き", kind: .prompts); draft.draftState = GiriPromptDraftState.draft.rawValue
-            draft.imageDataBase64 = "aW1hZ2U="
-            var rejected = ThoughtNote(id: "library-rejected", title: "没", kind: .prompts); rejected.draftState = GiriPromptDraftState.rejected.rawValue
-            let library = [prompt, draft, rejected, legacyPrompt]
-            func ids(_ quick: GiriPromptQuickFilter, _ filter: GiriPromptFilter = GiriPromptFilter()) -> [String] {
-                library.filter { giriPromptMatches($0, quick: quick) && giriPromptMatches($0, filter: filter) }.map(\.id)
-            }
-            try check(ids(.all) == [prompt.id, draft.id, legacyPrompt.id] && ids(.starred) == [prompt.id] && ids(.unused) == [draft.id]
-                      && ids(.planned) == [prompt.id] && ids(.provided) == [prompt.id], "quick filters and hiding rejected prompts by default")
-            try check(ids(.all, GiriPromptFilter(includesShelved: true)).contains(rejected.id) && ids(.all, GiriPromptFilter(draftStates: [GiriPromptDraftState.rejected.rawValue])) == [rejected.id],
-                      "shelved prompts appear when asked for")
-            try check(ids(.all, GiriPromptFilter(styles: [GiriPromptStyle.fill.rawValue, GiriPromptStyle.image.rawValue])) == [prompt.id, draft.id]
-                      && ids(.all, GiriPromptFilter(styles: [GiriPromptStyle.image.rawValue], usage: ["unused"])) == [draft.id]
-                      && ids(.all, GiriPromptFilter(tags: ["定番"], hasImage: false)) == [prompt.id],
-                      "options in one group match any, groups combine with all")
-            try check(GiriPromptFilter(styles: ["fill"], tags: ["季節"], includesShelved: true).activeCount == 3, "the filter counts its active groups")
-            try check(giriPromptSearchMatches(prompt, query: "定番", events: []) && giriPromptSearchMatches(prompt, query: "大会D", events: [])
-                      && !giriPromptSearchMatches(draft, query: "大会D", events: []), "search covers tags and where a prompt was provided")
-            let byUse = giriSortedPrompts(library, sort: .useCount, events: [hosted]).map(\.id)
-            let byPlan = giriSortedPrompts(library, sort: .nextPlanned, events: [hosted]).map(\.id)
-            try check(byUse.first == prompt.id && byPlan.first == prompt.id && giriSortedPrompts(library, sort: .starred, events: []).first?.id == prompt.id,
-                      "prompts sort by use count, next plan and priority")
-
-            let set = giriPromptSet(eventID: hosted.id, notes: [prompt, draft])
-            try check(set.count == 1 && set.first?.noteID == prompt.id && set.first?.use.useState == .planned, "a meeting's prompt list collects the prompts planned for it")
-            var spare = giriNoteAddingUse(draft, eventID: hosted.id, order: 0)
-            spare.uses[0].isSpare = true
-            try check(giriPromptSet(eventID: hosted.id, notes: [spare, prompt]).map(\.noteID) == [prompt.id, draft.id], "spare prompts come after the main list")
-            try check(giriNormalizedPromptTags([" #季節 ", "季節", "", "＃新作"]) == ["季節", "新作"] && giriPromptTags(library) == ["季節", "定番"],
-                      "tags drop hash marks and duplicates")
-            try check(giriPromptUsePlace(prompt.uses[0], events: []) == "会A" && giriPromptUsePlace(prompt.plannedPromptUses[0], events: [hosted]) == "主催会A"
-                      && giriPromptUsePlace(prompt.plannedPromptUses[0], events: []) == "削除された会",
-                      "a use names its registered or unregistered meeting, and a deleted one")
-            try check(giriPromptRecordsDeleteNote(prompt) == "使用・提供の記録（6件）も消えます。" && giriPromptRecordsDeleteNote(draft).isEmpty,
-                      "deleting a prompt warns about its use and provision records")
-            var invalidReview = prompt; invalidReview.uses[0].review = GiriPromptReview(rating: 5)
-            try check((try? invalidReview.validate()) == nil, "review ratings stay between one and three")
         }
 
         print("Native domain regressions passed: \(passed)")
