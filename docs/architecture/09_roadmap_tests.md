@@ -14,9 +14,11 @@
 | 設計書 | 0 | livestair-support/GiriStair#49（マージ済み） |
 | お題/回答の上部の切り替え、戦績のまとめの数値から元の大会 | 0.5 | livestair-support/GiriStair#50（マージ済み） |
 | 人の名前の欄を1か所にまとめる（網羅の検査） | 1 | livestair-support/GiriStair#51（マージ済み） |
-| 会の中の大会を、どの画面でも会として1回に数える | 1 | livestair-support/GiriStair#52 |
-| シーズンの合計成績の平均に入れた回答の内訳 | 1 | livestair-support/GiriStair#53 |
-| ルールの適用した版（写し） | 2 | この変更 |
+| 会の中の大会を、どの画面でも会として1回に数える | 1 | livestair-support/GiriStair#52（マージ済み） |
+| シーズンの合計成績の平均に入れた回答の内訳 | 1 | livestair-support/GiriStair#53（マージ済み） |
+| ルールの適用した版（写し） | 2 | livestair-support/GiriStair#54（マージ済み） |
+| 回の結果と回答の結果をそろえる | 2 | livestair-support/GiriStair#55（マージ済み） |
+| お題の管理（状態・使用・提供・振り返り・作題モードの一覧・会の出題リスト） | 4 | livestair-support/GiriStair#56 |
 
 Phase 1 の読み取り層（`GiriLedger`）は、大きな抽象を先に作らず、各フェーズで必要になった読み取り・集計の関数を足していく形に変えました（上の「会として数える」「平均の内訳」がその例）。共通の索引（会を ID ですぐ引く）は、記録が多い時の速さを実機で確かめてから入れます。
 
