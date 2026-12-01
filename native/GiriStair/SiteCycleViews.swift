@@ -284,7 +284,7 @@ struct GiriSitePeriodActions: View {
     @State private var joiningCycle: SiteSeasonCycle?
     @State private var joinDivision = ""
     @State private var joinPartner = ""
-    private var usesTagDivision: Bool { site.currentRuleID.flatMap { store.rule($0) }?.tagDivision != nil || site.division == "tag" }
+    private var usesTagDivision: Bool { store.currentAppliedRule(for: site)?.tagDivision != nil || site.division == "tag" }
 
     var body: some View {
         // The page owns its clock. A List cell must not create a second
@@ -707,7 +707,7 @@ struct GiriSiteDeadlineSheet: View {
                                            noneTitle: site.currentRuleID == nil ? "選ばない" : "前のシーズンと同じ",
                                            onSelect: { seasonRuleID = $0; loadSchedule() },
                                            onCreate: {
-                                               var rule = site.currentRuleID.flatMap { store.rule($0) } ?? giriRule(from: site)
+                                               var rule = store.currentAppliedRule(for: site) ?? giriRule(from: site)
                                                rule.id = UUID().uuidString
                                                rule.name = [site.name, "第\(nextSeasonNumber)シーズン"].joined(separator: " ")
                                                creatingRule = rule
@@ -756,7 +756,8 @@ struct GiriSiteDeadlineSheet: View {
         }
     }
 
-    /// 0.30：このシーズンのルール（選んでいない時は前のシーズンのルール）。
+    /// 0.30：このシーズンのルール（選んでいない時は前のシーズンのルール）。新しいシーズンには、ルール一覧の今の内容を使う
+    /// （保存する startNextSiteSeason と同じ。前のシーズンの写しは前のシーズンにだけ使う）。
     private var chosenRule: GiriRule? { (seasonRuleID ?? site.currentRuleID).flatMap { store.rule($0) } }
 
     private var schedule: SiteSeasonSchedule? {
@@ -932,7 +933,7 @@ struct GiriSiteCycleSettingsForm: View {
                                    onSelect: { selectRule($0) },
                                    onCreate: { creatingRule = giriRule(from: site) })
             }
-            if let rule = site.currentRuleID.flatMap({ store.rule($0) }) {
+            if let rule = store.currentAppliedRule(for: site) {
                 Text(rule.summary).font(.caption).foregroundStyle(.secondary)
             } else {
                 Button("今の設定からルールを作る", systemImage: "square.and.arrow.down") { creatingRule = giriRule(from: site) }
@@ -956,7 +957,7 @@ struct GiriSiteCycleSettingsForm: View {
             let planned = giriRulePlanPeriods(rule, site: site)
             site.cycleSettings?.specialPeriods = planned
         } else {
-            site.seasonRuleIDs.removeValue(forKey: giriSeasonRuleKey(site.cycleSettings?.seasonID))
+            site.removeSeasonRule(forSeason: site.cycleSettings?.seasonID)
         }
     }
 
@@ -1055,7 +1056,7 @@ struct GiriSiteCycleSettingsForm: View {
                 } label: { GiriEditorLabel("今のリーグ") }
                 .pickerStyle(.menu).tint(.primary)
                 // 0.28：ルールにタッグ部門がある時は、シングル／タッグと相手を入れる。
-                if site.currentRuleID.flatMap({ store.rule($0) })?.tagDivision != nil || site.division == "tag" {
+                if store.currentAppliedRule(for: site)?.tagDivision != nil || site.division == "tag" {
                     Picker(selection: $site.division) {
                         Text("シングル").tag("")
                         Text("タッグ").tag("tag")
@@ -1295,9 +1296,7 @@ struct GiriSiteCycleSettingsForm: View {
         defer {
             // 0.23：シーズンの有無を切り替えても、選んだルールは今の期間のものとして引き継ぐ。
             let newRuleKey = giriSeasonRuleKey(site.cycleSettings?.seasonID)
-            if oldRuleKey != newRuleKey, let ruleID = site.seasonRuleIDs.removeValue(forKey: oldRuleKey) {
-                site.seasonRuleIDs[newRuleKey] = ruleID
-            }
+            site.moveSeasonRule(from: oldRuleKey, to: newRuleKey)
         }
         if enabled {
             if value.seasonID == nil { value.seasonID = UUID().uuidString }

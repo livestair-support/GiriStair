@@ -565,6 +565,9 @@ struct GiriEvent: Codable, Equatable, Identifiable {
     var kumiteBouts: [KumiteBout] = []
     /// 0.23：生大喜利の大会で使ったルール（保存したルールのID）。ない時はキーを書かない。
     var ruleID: String? = nil
+    /// 大会に適用したルールの写し（選んだ時・ルールを直す前の内容）。ルール一覧の内容を直しても、この大会の表示と判定は変わらない。
+    /// ない時（以前の版の記録）は ruleID のルール一覧の内容を使う。値がある時だけ書く。
+    var appliedRule: GiriRule? = nil
     /// 0.25：段階ごとの組み合わせ（ブロック・対戦と勝ち上がり）。大会全体の表で、自分の記録とは別に持つ。
     var stageBoards: [GiriStageBoard] = []
     /// 0.25：通常会・企画の中で行ったミニトナメ・ミニ組手・総当たりなどの結果（戦績・集計には入れない）。
@@ -604,7 +607,7 @@ enum GiriSelfRole: String, CaseIterable, Identifiable {
 
 extension GiriEvent {
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, meetingType, createdAt, organizer, venue, participants, eventDate, startsAt, endsAt, submissionStart, submissionEnd, votingStart, votingEnd, siteUrl, memo, resultText, placement, status, rounds, tournamentResult, onlineSiteId, cycleKey, affiliation, block, teams, teamSize, myTeamId, tournamentFormat, venueId, standings, isParticipating, format, isInterested, promptedResultKeys, cycleResult, cyclePlacement, nextAffiliation, siteScheduleCustomized, siteSeason, siteSeasonID, siteRuleRevisionID, siteSeasonStart, siteSeasonEnd, legacyInferredSeasonEnd, siteCycleNumber, sitePeriodKind, leagueMovement, siteQualification, nextLeagueEffectiveDate, entryFee, hashtag, siteSkipped, impromptuTeams, knockout, judging, coOrganizers, mcs, judges, organizerIsGroup, selfRole, venueRoom, opensAt, series, hasReserves, reserves, isProject, entryStart, entryEnd, parentEventId, isKumite, kumiteMains, kumiteBouts, ruleID, stageBoards, sideResults, battleKind, isLiveShow, tagPartner, hasMemberChanges, noTeamNames, needsTools, participantSync
+        case id, title, kind, meetingType, createdAt, organizer, venue, participants, eventDate, startsAt, endsAt, submissionStart, submissionEnd, votingStart, votingEnd, siteUrl, memo, resultText, placement, status, rounds, tournamentResult, onlineSiteId, cycleKey, affiliation, block, teams, teamSize, myTeamId, tournamentFormat, venueId, standings, isParticipating, format, isInterested, promptedResultKeys, cycleResult, cyclePlacement, nextAffiliation, siteScheduleCustomized, siteSeason, siteSeasonID, siteRuleRevisionID, siteSeasonStart, siteSeasonEnd, legacyInferredSeasonEnd, siteCycleNumber, sitePeriodKind, leagueMovement, siteQualification, nextLeagueEffectiveDate, entryFee, hashtag, siteSkipped, impromptuTeams, knockout, judging, coOrganizers, mcs, judges, organizerIsGroup, selfRole, venueRoom, opensAt, series, hasReserves, reserves, isProject, entryStart, entryEnd, parentEventId, isKumite, kumiteMains, kumiteBouts, ruleID, appliedRule, stageBoards, sideResults, battleKind, isLiveShow, tagPartner, hasMemberChanges, noTeamNames, needsTools, participantSync
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -728,6 +731,7 @@ extension GiriEvent {
         kumiteMains = try c.decodeIfPresent([String].self, forKey: .kumiteMains) ?? []
         kumiteBouts = try c.decodeIfPresent([KumiteBout].self, forKey: .kumiteBouts) ?? []
         ruleID = try c.decodeIfPresent(String.self, forKey: .ruleID)
+        appliedRule = try c.decodeIfPresent(GiriRule.self, forKey: .appliedRule)
         stageBoards = try c.decodeIfPresent([GiriStageBoard].self, forKey: .stageBoards) ?? []
         sideResults = try c.decodeIfPresent([GiriSideResult].self, forKey: .sideResults) ?? []
         battleKind = try c.decodeIfPresent(String.self, forKey: .battleKind)
@@ -853,6 +857,7 @@ extension GiriEvent {
         if !kumiteMains.isEmpty { try c.encode(kumiteMains, forKey: .kumiteMains) }
         if !kumiteBouts.isEmpty { try c.encode(kumiteBouts, forKey: .kumiteBouts) }
         try c.encodeIfPresent(ruleID, forKey: .ruleID)
+        try c.encodeIfPresent(appliedRule, forKey: .appliedRule)
         if !stageBoards.isEmpty { try c.encode(stageBoards, forKey: .stageBoards) }
         if !sideResults.isEmpty { try c.encode(sideResults, forKey: .sideResults) }
         if let battleKind { try c.encode(battleKind, forKey: .battleKind) }
@@ -1329,6 +1334,9 @@ struct OnlineSite: Codable, Equatable, Identifiable {
     var isPaused: Bool = false
     /// 0.23：シーズンごとに選んだルール（シーズンのID、シーズンがないサイトは "site" → ルールのID）。
     var seasonRuleIDs: [String: String] = [:]
+    /// シーズンに適用したルールの写し（キーは seasonRuleIDs と同じ）。終わったシーズンの合計成績は、この写しで計算する。
+    /// ない時（以前の版の記録）は seasonRuleIDs のルール一覧の内容を使う。値がある時だけ書く。
+    var seasonRules: [String: GiriRule] = [:]
     /// 0.28：参加している部門（"" はシングル・"tag" はタッグ）とタッグの相手。値がある時だけ書く。
     var division: String = ""
     var tagPartner: String = ""
@@ -1338,7 +1346,7 @@ struct OnlineSite: Codable, Equatable, Identifiable {
 
 extension OnlineSite {
     private enum CodingKeys: String, CodingKey {
-        case id, name, url, recurrence, weekday, startHour, startMinute, submissionDays, votingDays, affiliation, block, memo, hasAffiliations, format, cycleSettings, leagueChanges, leagueBaseline, ruleHistory, isPaused, seasonRuleIDs, division, tagPartner, tagPartnerRates
+        case id, name, url, recurrence, weekday, startHour, startMinute, submissionDays, votingDays, affiliation, block, memo, hasAffiliations, format, cycleSettings, leagueChanges, leagueBaseline, ruleHistory, isPaused, seasonRuleIDs, seasonRules, division, tagPartner, tagPartnerRates
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1375,6 +1383,7 @@ extension OnlineSite {
         ruleHistory = try c.decodeIfPresent([SiteRuleRevision].self, forKey: .ruleHistory) ?? []
         isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
         seasonRuleIDs = try c.decodeIfPresent([String: String].self, forKey: .seasonRuleIDs) ?? [:]
+        seasonRules = try c.decodeIfPresent([String: GiriRule].self, forKey: .seasonRules) ?? [:]
         division = try c.decodeIfPresent(String.self, forKey: .division) ?? ""
         tagPartner = try c.decodeIfPresent(String.self, forKey: .tagPartner) ?? ""
         tagPartnerRates = (try c.decodeIfPresent([String: Double].self, forKey: .tagPartnerRates) ?? [:]).filter { $0.value.isFinite && $0.value >= 0 }
@@ -1416,6 +1425,7 @@ extension OnlineSite {
         try c.encode(ruleHistory, forKey: .ruleHistory)
         try c.encode(isPaused, forKey: .isPaused)
         if !seasonRuleIDs.isEmpty { try c.encode(seasonRuleIDs, forKey: .seasonRuleIDs) }
+        if !seasonRules.isEmpty { try c.encode(seasonRules, forKey: .seasonRules) }
         if !division.isEmpty { try c.encode(division, forKey: .division) }
         if !tagPartner.isEmpty { try c.encode(tagPartner, forKey: .tagPartner) }
         if !tagPartnerRates.isEmpty { try c.encode(tagPartnerRates, forKey: .tagPartnerRates) }

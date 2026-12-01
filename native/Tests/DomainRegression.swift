@@ -1777,6 +1777,50 @@ struct DomainRegression {
                       "a new season keeps the previous season's rule unless another is chosen")
             try check(nextSeasonSite?.cycleSettings?.specialPeriods.contains { $0.id.hasPrefix("rule-plan:") } == true, "a new season with a rule gets its playoff schedule")
 
+            // 0.37：ルールの写し。ルール一覧の内容を直しても、適用した大会・シーズンは選んだ時の内容のまま（反映を選んだ時だけ変わる）。
+            try check(nextSeasonSite?.seasonRules["first"]?.name == rule.name && nextSeasonSite?.seasonRules[giriSeasonRuleKey(nextSeasonID)]?.id == rule.id,
+                      "each season keeps a copy of the rule it used")
+            var copiedRule = GiriRule(); copiedRule.id = "snapshot-live-rule"; copiedRule.name = "写しの確認"; copiedRule.kind = .live; copiedRule.scope = .tournament; copiedRule.judging = "印象審査"
+            try ruleStore.saveRule(copiedRule)
+            var snapshotEvent = GiriEvent(id: "snapshot-event", title: "写しの大会"); snapshotEvent.eventFormat = .live; snapshotEvent.meetingType = .tournament
+            giriApplyRule(copiedRule, to: &snapshotEvent)
+            try check(snapshotEvent.ruleID == copiedRule.id && snapshotEvent.appliedRule?.judging == "印象審査", "applying a rule to a tournament keeps a copy of it")
+            var legacyRuleEvent = GiriEvent(id: "legacy-rule-event", title: "写しのない大会"); legacyRuleEvent.eventFormat = .live; legacyRuleEvent.meetingType = .tournament
+            legacyRuleEvent.ruleID = copiedRule.id
+            try ruleStore.saveEvent(snapshotEvent)
+            try check(ruleStore.events.first { $0.id == legacyRuleEvent.id } == nil && ruleStore.appliedRule(for: legacyRuleEvent)?.judging == "印象審査",
+                      "an older record without a copy reads the rule list")
+            try ruleStore.saveEvent(legacyRuleEvent)
+            try check(ruleStore.events.first { $0.id == legacyRuleEvent.id }?.appliedRule?.id == copiedRule.id, "saving an older record with a rule copies the rule once")
+            var editedRule = copiedRule; editedRule.judging = "加点審査"
+            try check(!giriRuleContentEquals(copiedRule, editedRule) && giriRuleContentEquals(copiedRule, { () -> GiriRule in var copy = copiedRule; copy.updatedAt = Date.distantPast; return copy }()),
+                      "rule content comparison ignores only the update time")
+            try check(ruleStore.ruleUsageCount(copiedRule.id) == 2 && ruleStore.ruleUsageCount(copiedRule.id, excludingEventID: snapshotEvent.id) == 1,
+                      "rule usage counts tournaments, excluding the one being edited from")
+            try ruleStore.saveRule(editedRule)
+            let keptEvent = ruleStore.events.first { $0.id == snapshotEvent.id }
+            try check(ruleStore.rule(copiedRule.id)?.judging == "加点審査" && keptEvent.flatMap { ruleStore.appliedRule(for: $0) }?.judging == "印象審査",
+                      "editing a rule for future use leaves tournaments that used it unchanged")
+            try ruleStore.saveRule(editedRule, reflectingToUsers: true)
+            try check(ruleStore.events.filter { $0.ruleID == copiedRule.id }.allSatisfy { $0.appliedRule?.judging == "加点審査" },
+                      "choosing to reflect the change updates every tournament that uses the rule")
+            try ruleStore.deleteRule(copiedRule.id)
+            let afterDelete = ruleStore.events.first { $0.id == snapshotEvent.id }
+            try check(afterDelete?.ruleID == nil && afterDelete.flatMap { ruleStore.appliedRule(for: $0) }?.judging == "加点審査",
+                      "deleting a rule detaches it but tournaments keep the rule they used")
+            var siteRuleCopy = OnlineSite(id: "season-rule-copy", name: "写しのサイト", recurrence: .weekly)
+            siteRuleCopy.seasonRuleIDs["site"] = rule.id; siteRuleCopy.seasonRules["site"] = copiedRule
+            siteRuleCopy.removeSeasonRule(forSeason: nil)
+            try check(siteRuleCopy.seasonRuleIDs.isEmpty && siteRuleCopy.seasonRules.isEmpty, "removing a season rule removes its copy too")
+            siteRuleCopy.seasonRuleIDs["site"] = rule.id; siteRuleCopy.seasonRules["site"] = rule
+            siteRuleCopy.moveSeasonRule(from: "site", to: "season-x")
+            try check(siteRuleCopy.seasonRuleIDs == ["season-x": rule.id] && siteRuleCopy.seasonRules["season-x"]?.id == rule.id && siteRuleCopy.seasonRules["site"] == nil,
+                      "moving a season rule moves its copy too")
+            let roundTrip = try GiriJSON.decode(GiriJSON.encode(ruleStore.document))
+            try check(roundTrip.events.first { $0.id == snapshotEvent.id }?.appliedRule?.judging == "加点審査"
+                      && roundTrip.onlineSites.first { $0.id == storedSite.id }?.seasonRules["first"]?.id == rule.id,
+                      "rule copies survive saving and loading")
+
             // 0.30: every new season confirms its schedule; the confirmed values win over the previous season and the rule.
             var seasonal = OnlineSite(id: "season-check", name: "シーズンのサイト", recurrence: .weekly)
             seasonal.submissionDays = 7; seasonal.votingDays = 3
@@ -3258,7 +3302,7 @@ struct DomainRegression {
                 "GiriDeletedNoteLink.noteID", "GiriDeletedNoteLink.roundID",
                 "ThoughtNote.id", "ThoughtNote.eventId", "ThoughtNote.roundId", "ThoughtNote.resultStageId", "AnswerRecord.id",
                 "GiriPlayer.id", "GiriXAccount.id", "GiriGroup.id", "GiriVenue.id",
-                "OnlineSite.id", "OnlineSite.seasonRuleIDs", "OnlineSite.tagPartnerRates",
+                "OnlineSite.id", "OnlineSite.seasonRuleIDs", "OnlineSite.seasonRules", "OnlineSite.tagPartnerRates",
                 "SiteCycleSettings.seasonID", "SiteCycleSettings.ruleRevisionID", "SiteSpecialPeriod.id", "SiteRuleRevision.id",
                 "SiteLeagueChange.id", "SiteLeagueChange.sourceEventID",
                 "GiriRule.id", "GiriRuleStage.id", "GiriRuleLeague.id", "GiriRuleSpecialPlan.id",
@@ -3327,6 +3371,29 @@ struct DomainRegression {
             var hosted = GiriEvent(title: "団体の会"); hosted.organizer = oldName; hosted.organizerIsGroup = true
             giriMapPersonNames(in: &hosted) { playerSearchKey($0) == oldKey ? "新名の人" : $0 }
             try check(hosted.organizer == oldName, "a group organizer keeps its name when a player is renamed")
+        }
+
+        // 0.37：提出した回答が1つだけの回は、回の結果と回答の結果を同じにする。回答の結果があれば回の結果を入力済みとして扱う。
+        do {
+            var one = ThoughtNote(id: "single-round-note", title: "お題", kind: .answers); one.eventId = "single-event"; one.roundId = "round-1"
+            one.answerRecords = [AnswerRecord(text: "案", isSubmitted: false), AnswerRecord(text: "出した", isSubmitted: true, placement: 3, points: 40, voterCount: 100),
+                                 AnswerRecord(text: "ツボ", isSubmitted: true, answerer: "別の人")]
+            var other = ThoughtNote(id: "other-round-note", title: "別の回", kind: .answers); other.eventId = "single-event"; other.roundId = "round-2"
+            other.answerRecords = [AnswerRecord(text: "一", isSubmitted: true), AnswerRecord(text: "二", isSubmitted: true)]
+            let notes = [other, one]
+            let single = giriSingleSubmittedAnswer(in: notes, eventID: "single-event", roundID: "round-1")
+            try check(single.map { $0.note == 1 && $0.record == 1 } == true, "the only submitted own answer of a round is found, ignoring drafts and other people's answers")
+            try check(giriSingleSubmittedAnswer(in: notes, eventID: "single-event", roundID: "round-2") == nil
+                      && giriSingleSubmittedAnswer(in: notes, eventID: "other-event", roundID: "round-1") == nil,
+                      "rounds with several submitted answers or another event are not treated as one answer")
+            try check(giriRoundOwnAnswerResults(in: notes, eventID: "single-event", roundID: "round-1").map(\.text) == ["出した"]
+                      && giriRoundOwnAnswerResults(in: notes, eventID: "single-event", roundID: "round-2").isEmpty,
+                      "only submitted own answers with a rank or score count as a round's answer results")
+            var legacyRound = ThoughtNote(id: "legacy-round-note", title: "旧", kind: .answers); legacyRound.eventId = "single-event"
+            legacyRound.answerRecords = [AnswerRecord(text: "旧回答", isSubmitted: true, placement: 1)]
+            try check(giriSingleSubmittedAnswer(in: [legacyRound], eventID: "single-event", roundID: "legacy") != nil
+                      && giriRoundOwnAnswerResults(in: [legacyRound], eventID: "single-event", roundID: "legacy").count == 1,
+                      "an answer without a round belongs to the legacy single round")
         }
 
         print("Native domain regressions passed: \(passed)")
