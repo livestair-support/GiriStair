@@ -253,6 +253,9 @@ extension ThoughtNote {
     var referencedPeople: [String] {
         var names = (effectiveAnswerRecords.map(\.answerer) + effectiveAnswerRecords.map(\.drafter)).filter { !$0.isEmpty && $0 != "回答者不明" && $0 != giriSelfDrafter }
         if !promptAuthor.isEmpty { names.append(promptAuthor) }
+        // 0.37：共同作題者・出題したい相手・実際に出題した相手もプレイヤー一覧に出す。
+        names += coAuthors.filter { !$0.isEmpty }
+        names += uses.flatMap { $0.intendedPlayers + $0.actualPlayers }.filter { !$0.isEmpty }
         return names
     }
     /// 紐付けた会の形式。会がない記録は保存した形式、旧データは長考／生とみなす。
@@ -2224,13 +2227,16 @@ func giriNextRoundIsParallel(_ rounds: [EventRound]) -> Bool {
 // MARK: - お題の種類・穴埋め・回答案のメモ（0.13）
 
 enum GiriPromptStyle: String, CaseIterable, Identifiable {
-    case plain, image, fill
+    /// 0.37：セリフお題・なりきりお題を足した（保存は文字のままなので、以前の版では通常お題として出る）。
+    case plain, image, fill, line, roleplay
     var id: String { rawValue }
     var title: String {
         switch self {
         case .plain: return "通常お題"
         case .image: return "画像お題"
         case .fill: return "穴埋めお題"
+        case .line: return "セリフお題"
+        case .roleplay: return "なりきりお題"
         }
     }
 }
