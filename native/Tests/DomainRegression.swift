@@ -858,6 +858,18 @@ struct DomainRegression {
             try check(summary.completed == 4 && summary.champions == 1 && summary.teamChampions == 1 && summary.individualChampions == 0 && summary.finalists == 2, "the summary counts finished tournaments, finalists and the team split")
             try check(summary.qualifierKnown == 4 && summary.qualifierPassed == 3 && giriRateText(summary.qualifierPassed, summary.qualifierKnown) == "75%" && giriRateText(0, 0) == "—", "qualifier pass rate uses tournaments whose first stage is known")
             try check(summary.furthest[.final] == 2 && summary.furthest[.quarterfinal] == 1 && summary.furthest[.qualifier] == 1, "furthest stage compares tournaments with different structures by depth")
+            // まとめの数値から開く大会の一覧は、数値と同じ件数になる。
+            let summarySource = [sixth, quarter, qualifierOut, teamWin, upcoming]
+            func summaryEvents(_ metric: GiriSummaryMetric) -> [GiriEvent] { giriTournamentSummaryEvents(summarySource, metric: metric, now: summaryNow) }
+            try check(summaryEvents(.completed).count == summary.completed && summaryEvents(.champions).count == summary.champions &&
+                      summaryEvents(.runnersUp).count == summary.runnersUp && summaryEvents(.thirds).count == summary.thirds &&
+                      summaryEvents(.bestFours).count == summary.bestFours && summaryEvents(.finalists).count == summary.finalists &&
+                      summaryEvents(.qualifierPassed).count == summary.qualifierPassed && summaryEvents(.qualifierKnown).count == summary.qualifierKnown,
+                      "summary drill-down lists match the summary counts")
+            try check(StageKind.allCases.allSatisfy { summaryEvents(.furthest($0)).count == (summary.furthest[$0] ?? 0) } &&
+                      summaryEvents(.champions).map(\.id) == [teamWin.id] && !summaryEvents(.completed).contains { $0.id == upcoming.id } &&
+                      summaryEvents(.otherPlaced).count == summarySource.filter { giriIsSummaryTournament($0, now: summaryNow) && giriIsOtherPlacement($0) }.count,
+                      "drill-down lists contain the counted tournaments and never unfinished ones")
             let lineups = giriStagePassRates([sixth, quarter, qualifierOut], now: summaryNow) { $1.lineup }
             try check(lineups.first { $0.label == "横並び5人" }.map { $0.passed == 2 && $0.total == 3 } == true && lineups.first { $0.label == "タイマン" }.map { $0.passed == 1 && $0.total == 2 } == true, "stage pass rates group by lineup")
             let judgings = giriStagePassRates([sixth], now: summaryNow) { $1.judging }
@@ -3045,6 +3057,162 @@ struct DomainRegression {
                       "applying the changes saves them and the page becomes the new base")
             try syncStore.setParticipantWatchState(.confirmed, eventIDs: [registered.id])
             try check(syncStore.events.first { $0.id == registered.id }?.participantSync?.state == .confirmed, "confirming stops reading the page")
+        }
+
+        // 人の名前の欄：文書の文字の欄はすべて「人の名前」か「それ以外」に分けてあり、
+        // 人の名前の欄は名前の変更・統合（giriMapPersonNames）で書き換わる。
+        // 新しい文字の欄を足してここで失敗したら、人の名前なら giriMapPersonNames と personFields に、
+        // そうでなければ otherTextFields に足す。
+        do {
+            let oldName = "旧名の人"
+            var event = GiriEvent(title: "名前欄の確認")
+            event.organizer = oldName; event.coOrganizers = [oldName]; event.mcs = [oldName]; event.judges = [oldName]
+            event.reserves = [oldName]; event.participants = [oldName]; event.tagPartner = oldName; event.kumiteMains = [oldName]
+            event.rounds = [EventRound()]
+            var team = GiriTeam(); team.members = [oldName]; event.teams = [team]
+            var standing = TournamentStanding(); standing.playerNames = [oldName]; event.standings = [standing]
+            var otherScore = StageOtherScore(); otherScore.name = oldName
+            var lap = StageLap(); lap.opponents = [oldName]; lap.others = [otherScore]
+            var stage = ResultStage(); stage.opponents = [oldName]; stage.advancedWith = [oldName]; stage.members = [oldName]; stage.absentMembers = [oldName]; stage.laps = [lap]
+            var result = TournamentResult(); result.members = [oldName]; result.stages = [stage]
+            event.tournamentResult = result
+            var bout = KumiteBout(); bout.mains = [oldName]; bout.opponents = [oldName]; event.kumiteBouts = [bout]
+            var block = GiriBoardBlock(); block.members = [oldName]; block.winners = [oldName]
+            event.stageBoards = [GiriStageBoard(id: stage.id, blocks: [block])]
+            var side = GiriSideResult(); side.members = [oldName]; event.sideResults = [side]
+            var pageSync = GiriParticipantSync()
+            pageSync.pageParticipants = [GiriPageEntry()]; pageSync.pageReserves = [GiriPageEntry()]
+            pageSync.decidedParticipants = [GiriPageEntry()]; pageSync.decidedReserves = [GiriPageEntry()]
+            event.participantSync = pageSync
+
+            var answer = AnswerRecord(text: "回答", answerer: oldName)
+            answer.drafter = oldName; answer.pointCounts = [GiriPointCount(points: 1, count: 1)]
+            var note = ThoughtNote(); note.isOthersAnswer = true; note.answerer = oldName; note.promptAuthor = oldName; note.answerRecords = [answer]
+
+            var player = GiriPlayer(name: "登録した人"); player.xAccounts = [GiriXAccount()]
+            var group = GiriGroup(name: "団体"); group.members = [oldName]
+            var settings = SiteCycleSettings(); settings.specialPeriods = [SiteSpecialPeriod()]
+            var site = OnlineSite(); site.tagPartner = oldName; site.cycleSettings = settings
+            site.leagueChanges = [SiteLeagueChange(sourceEventID: event.id, fromLeague: "1部", toLeague: "2部", effectiveFrom: Date())]
+            site.ruleHistory = [SiteRuleRevision(id: "revision", settings: settings, submissionDays: 7, votingDays: 7, recurrence: .weekly)]
+            var tagDivision = GiriRuleTagDivision(); tagDivision.leagueDetails = [GiriRuleLeague()]
+            var rule = GiriRule(); rule.stages = [GiriRuleStage()]; rule.leagueDetails = [GiriRuleLeague()]; rule.specialPlans = [GiriRuleSpecialPlan()]; rule.tagDivision = tagDivision
+
+            var document = GiriDocument()
+            document.events = [event]; document.notes = [note]; document.players = [player]; document.onlineSites = [site]
+            document.venues = [GiriVenue()]; document.groups = [group]; document.rules = [rule]
+            var deleted = event; deleted.id = "deleted-event"
+            document.deletedEvents = [GiriDeletedEvent(event: deleted, deletedAt: Date(), noteLinks: [GiriDeletedNoteLink(noteID: note.id, roundID: nil)])]
+            document.preferences.selfName = oldName; document.preferences.selfAliases = [oldName]
+
+            // 文字の欄（String・String?・[String]・String をキーにした辞書）を「型名.欄の名前」で列挙する。
+            let skippedTypes: Set<String> = ["Date", "Data", "UUID", "URL"]
+            func isModel(_ value: Any) -> Bool {
+                Mirror(reflecting: value).displayStyle == .struct && !skippedTypes.contains(String(describing: type(of: value)))
+            }
+            func walkTextFields(_ value: Any, _ visit: (String, [String]) -> Void) {
+                let owner = String(describing: type(of: value))
+                for child in Mirror(reflecting: value).children {
+                    guard let label = child.label else { continue }
+                    let typeName = String(describing: type(of: child.value))
+                    if ["String", "Optional<String>", "Array<String>"].contains(typeName) || typeName.hasPrefix("Dictionary<String,") {
+                        var texts: [String] = []
+                        if let text = child.value as? String { texts = [text] } else if let list = child.value as? [String] { texts = list }
+                        visit(owner + "." + label, texts)
+                        continue
+                    }
+                    let mirror = Mirror(reflecting: child.value)
+                    switch mirror.displayStyle {
+                    case .struct?:
+                        if isModel(child.value) { walkTextFields(child.value, visit) }
+                    case .collection?:
+                        for element in mirror.children where isModel(element.value) { walkTextFields(element.value, visit) }
+                    case .optional?:
+                        if let wrapped = mirror.children.first?.value, isModel(wrapped) { walkTextFields(wrapped, visit) }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            let personFields: Set<String> = [
+                "GiriEvent.organizer", "GiriEvent.coOrganizers", "GiriEvent.mcs", "GiriEvent.judges", "GiriEvent.reserves",
+                "GiriEvent.participants", "GiriEvent.tagPartner", "GiriEvent.kumiteMains",
+                "GiriTeam.members", "TournamentStanding.playerNames", "TournamentResult.members",
+                "ResultStage.opponents", "ResultStage.advancedWith", "ResultStage.members", "ResultStage.absentMembers",
+                "StageLap.opponents", "StageOtherScore.name", "KumiteBout.mains", "KumiteBout.opponents",
+                "GiriBoardBlock.members", "GiriBoardBlock.winners", "GiriSideResult.members", "GiriGroup.members",
+                "ThoughtNote.answerer", "ThoughtNote.promptAuthor", "AnswerRecord.answerer", "AnswerRecord.drafter",
+                "OnlineSite.tagPartner", "AppPreferences.selfName", "AppPreferences.selfAliases"
+            ]
+            let otherTextFields: Set<String> = [
+                // ID・キー
+                "GiriEvent.id", "GiriEvent.onlineSiteId", "GiriEvent.cycleKey", "GiriEvent.myTeamId", "GiriEvent.venueId",
+                "GiriEvent.siteSeasonID", "GiriEvent.siteRuleRevisionID", "GiriEvent.parentEventId", "GiriEvent.ruleID", "GiriEvent.promptedResultKeys",
+                "EventRound.id", "EventRound.stageId", "ResultStage.id", "ResultStage.roundId", "ResultStage.stageId", "StageLap.id", "StageOtherScore.id",
+                "GiriTeam.id", "TournamentStanding.id", "KumiteBout.id", "GiriStageBoard.id", "GiriBoardBlock.id", "GiriSideResult.id",
+                "GiriDeletedNoteLink.noteID", "GiriDeletedNoteLink.roundID",
+                "ThoughtNote.id", "ThoughtNote.eventId", "ThoughtNote.roundId", "ThoughtNote.resultStageId", "AnswerRecord.id",
+                "GiriPlayer.id", "GiriXAccount.id", "GiriGroup.id", "GiriVenue.id",
+                "OnlineSite.id", "OnlineSite.seasonRuleIDs", "OnlineSite.tagPartnerRates",
+                "SiteCycleSettings.seasonID", "SiteCycleSettings.ruleRevisionID", "SiteSpecialPeriod.id", "SiteRuleRevision.id",
+                "SiteLeagueChange.id", "SiteLeagueChange.sourceEventID",
+                "GiriRule.id", "GiriRuleStage.id", "GiriRuleLeague.id", "GiriRuleSpecialPlan.id",
+                // 会・段階・組・チーム・リーグなどの名前と文章（人の名前ではない）
+                "GiriEvent.title", "GiriEvent.venue", "GiriEvent.siteUrl", "GiriEvent.memo", "GiriEvent.resultText", "GiriEvent.affiliation",
+                "GiriEvent.block", "GiriEvent.cycleResult", "GiriEvent.nextAffiliation", "GiriEvent.siteSeason", "GiriEvent.hashtag",
+                "GiriEvent.judging", "GiriEvent.venueRoom", "GiriEvent.battleKind", "GiriEvent.series",
+                "EventRound.name", "EventRound.block", "TournamentResult.teamName", "TournamentResult.memo",
+                "ResultStage.name", "ResultStage.memo", "ResultStage.group", "ResultStage.lineup", "ResultStage.judging", "StageLap.group",
+                "GiriTeam.name", "TournamentStanding.teamName", "TournamentStanding.memo", "KumiteBout.outcome", "KumiteBout.memo",
+                "GiriBoardBlock.name", "GiriSideResult.kind", "GiriSideResult.title", "GiriSideResult.result", "GiriSideResult.memo",
+                "ThoughtNote.title", "ThoughtNote.body", "ThoughtNote.prompt", "ThoughtNote.answers", "ThoughtNote.imageDataBase64",
+                "ThoughtNote.answerCategory", "ThoughtNote.memo", "ThoughtNote.promptStyle", "ThoughtNote.url",
+                "AnswerRecord.text", "AnswerRecord.memo", "AnswerRecord.mark",
+                // プレイヤー自身の名前・別名義・X（プレイヤーの保存で変える）、団体・会場
+                "GiriPlayer.name", "GiriPlayer.furigana", "GiriPlayer.region", "GiriPlayer.iconDataBase64", "GiriPlayer.twitterUrl",
+                "GiriPlayer.memo", "GiriPlayer.prefecture", "GiriPlayer.aliases", "GiriPlayer.twitterName",
+                "GiriXAccount.handle", "GiriXAccount.displayName",
+                "GiriGroup.name", "GiriGroup.furigana", "GiriGroup.url", "GiriGroup.memo",
+                "GiriVenue.name", "GiriVenue.prefecture", "GiriVenue.mapUrl", "GiriVenue.memo", "GiriVenue.mapAddress", "GiriVenue.furigana", "GiriVenue.rooms",
+                "AppPreferences.theme", "AppPreferences.playerIconMode", "AppPreferences.beforeBase",
+                "OnlineSite.name", "OnlineSite.url", "OnlineSite.affiliation", "OnlineSite.block", "OnlineSite.memo", "OnlineSite.leagueBaseline", "OnlineSite.division",
+                "SiteCycleSettings.seasonName", "SiteCycleSettings.leagues", "SiteSpecialPeriod.title", "SiteSpecialPeriod.seasonName",
+                "SiteLeagueChange.fromLeague", "SiteLeagueChange.toLeague", "SiteLeagueChange.seasonName",
+                "GiriRule.name", "GiriRule.memo", "GiriRule.nextPrompt", "GiriRule.leagues", "GiriRule.advanceFraction", "GiriRule.tieBreak",
+                "GiriRule.teamAnswerStyle", "GiriRule.entryNote", "GiriRule.judging",
+                "GiriRuleStage.name", "GiriRuleStage.kind", "GiriRuleStage.lineup", "GiriRuleStage.judging", "GiriRuleStage.advanceFraction",
+                "GiriRuleStage.advanceNote", "GiriRuleStage.memberChange", "GiriRuleStage.rankBy",
+                "GiriRuleLeague.name", "GiriRuleLeague.requiredFraction", "GiriRuleLeague.subtitle",
+                "GiriRuleSpecialPlan.title", "GiriRuleSpecialPlan.entrantLeague", "GiriRuleSpecialPlan.ranking",
+                "GiriRuleTagDivision.name", "GiriRuleTagDivision.teamScoring", "GiriRuleTagDivision.tieBreak", "GiriRuleTagDivision.formationNote",
+                // 参加者ページの読み取りの写し（その時のページの名前のまま残す）
+                "GiriParticipantSync.url", "GiriPageEntry.name", "GiriPageEntry.handle"
+            ]
+
+            var textFields = Set<String>(), filledFields = Set<String>()
+            walkTextFields(document) { path, texts in
+                textFields.insert(path)
+                if texts.contains(oldName) { filledFields.insert(path) }
+            }
+            let unclassified = textFields.subtracting(personFields).subtracting(otherTextFields)
+            try check(unclassified.isEmpty, "every text field is classified as a person name or not; unclassified: \(unclassified.sorted())")
+            let missing = personFields.union(otherTextFields).subtracting(textFields)
+            try check(missing.isEmpty && personFields.isDisjoint(with: otherTextFields), "classified fields exist and are not listed twice; missing: \(missing.sorted())")
+            try check(filledFields == personFields, "the fixture fills every person-name field; difference: \(filledFields.symmetricDifference(personFields).sorted())")
+
+            let oldKey = playerSearchKey(oldName)
+            giriMapPersonNames(in: &document) { playerSearchKey($0) == oldKey ? "新名の人" : $0 }
+            var leftBehind = Set<String>()
+            walkTextFields(document) { path, texts in if texts.contains(oldName) { leftBehind.insert(path) } }
+            try check(leftBehind.isEmpty, "renaming reaches every person-name field, including recently deleted events; left: \(leftBehind.sorted())")
+            try check(document.events[0].participants == ["新名の人"] && document.deletedEvents[0].event.participants == ["新名の人"]
+                      && document.players[0].name == "登録した人" && document.notes[0].answerRecords[0].text == "回答",
+                      "renaming changes only person names")
+            // 団体が主催の会の主催者名は、プレイヤーの名前変更で変えない（以前と同じ）。
+            var hosted = GiriEvent(title: "団体の会"); hosted.organizer = oldName; hosted.organizerIsGroup = true
+            giriMapPersonNames(in: &hosted) { playerSearchKey($0) == oldKey ? "新名の人" : $0 }
+            try check(hosted.organizer == oldName, "a group organizer keeps its name when a player is renamed")
         }
 
         print("Native domain regressions passed: \(passed)")

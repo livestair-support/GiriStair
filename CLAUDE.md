@@ -25,3 +25,5 @@ AGENTS.md、docs/DESIGN.md、docs/NATIVE_MIGRATION.mdを読んでから作業し
 一覧の形式切替は実UIテストを含めて確認します。シーズンの不明な開始日や終了日を逆算せず、共有は設定とプレビューを分け、0.7のAGENTS.mdを継承します。
 
 一覧の時刻更新はページ側のTimelineViewにまとめ、サイトカードへ現在時刻を渡します。Listセル内へ別のTimelineViewを重ねません。
+
+データ構造・大会とルール・お題・集計にかかわる大きな変更は、docs/architecture/（全体設計）を正本とします。設計と食い違う実装をする時は、先に設計書を直すかユーザーに確認し、決めたことは設計書にも書きます。今の仕様の正本は従来どおりAGENTS.md・docs/SPEC.md・docs/SITE_CYCLES.mdです。

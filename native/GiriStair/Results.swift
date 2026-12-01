@@ -7,6 +7,13 @@ private enum GiriResultsMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// まとめの数値から開く大会の一覧（数値の元になった大会）。
+private struct GiriSummaryRecordsRequest: Hashable, Identifiable {
+    let title: String
+    let eventIDs: [String]
+    var id: String { title + "|" + eventIDs.joined(separator: ",") }
+}
+
 struct GiriResultsView: View {
     @EnvironmentObject private var store: GiriStore
     @EnvironmentObject private var navigation: GiriNavigation
@@ -18,6 +25,8 @@ struct GiriResultsView: View {
     @State private var collapsed = false
     /// 結果入力はこのタブで開く（大会の詳細は一覧タブ）。
     @State private var entryRequest: GiriResultRequest?
+    /// まとめの数値を押した時に開く大会の一覧。
+    @State private var recordsRequest: GiriSummaryRecordsRequest?
     private var accent: Color { GiriEventPresentation.accent(selectedFormat) }
     private var tournaments: [GiriEvent] {
         store.events.filter {
@@ -60,6 +69,9 @@ struct GiriResultsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $entryRequest) { request in
             GiriResultEntry(eventID: request.eventID, initialRoundID: request.roundID, initialStageID: request.stageID)
+        }
+        .navigationDestination(item: $recordsRequest) { request in
+            GiriSummaryRecordsPage(title: request.title, eventIDs: request.eventIDs)
         }
         .onAppear {
             if !didInitializeFormat {
@@ -128,22 +140,56 @@ struct GiriResultsView: View {
             AppCardSectionTitle(title: "率", systemImage: "percent", accentColor: AppSectionAccent.artist,
                                 infoTitle: "率について",
                                 infoMessage: "終わった大会のうちの割合です。予選通過率は予選の結果が分かる大会で数え、予選がない大会は最初の段階で数えます。")
-            rateRow("優勝率", summary.champions, summary.completed)
+            rateRow("優勝率", summary.champions, summary.completed, opens: .champions, listTitle: "優勝した大会")
             Divider().overlay(appSeparatorColor)
-            rateRow("決勝進出率", summary.finalists, summary.completed)
+            rateRow("決勝進出率", summary.finalists, summary.completed, opens: .finalists, listTitle: "決勝に進出した大会")
             Divider().overlay(appSeparatorColor)
-            rateRow("予選通過率", summary.qualifierPassed, summary.qualifierKnown)
+            rateRow("予選通過率", summary.qualifierPassed, summary.qualifierKnown, opens: .qualifierPassed, listTitle: "予選を通過した大会")
         }.padding(14).appTintedCard(accentColor: AppSectionAccent.artist)
     }
 
-    private func rateRow(_ title: String, _ passed: Int, _ total: Int) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+    /// 率の行。drillMetric があれば、押すと分子に入った大会の一覧を開く。
+    @ViewBuilder private func rateRow(_ title: String, _ passed: Int, _ total: Int,
+                                      opens drillMetric: GiriSummaryMetric? = nil, listTitle: String = "") -> some View {
+        let row = HStack(alignment: .firstTextBaseline) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
             Spacer()
             Text(giriRateText(passed, total)).font(.body.weight(.semibold)).monospacedDigit()
             Text("\(passed)/\(total)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 .frame(minWidth: 44, alignment: .trailing)
+            if drillMetric != nil {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
         }
+        if let drillMetric {
+            Button { openRecords(listTitle.isEmpty ? title : listTitle, drillMetric) } label: { row.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .disabled(passed == 0)
+        } else {
+            row
+        }
+    }
+
+    /// まとめの数値に入った大会の一覧を開く（数え方は giriTournamentSummary と同じ）。
+    private func openRecords(_ title: String, _ metric: GiriSummaryMetric) {
+        let events = giriTournamentSummaryEvents(tournaments, metric: metric)
+            .sorted { (GiriEventPresentation.date($0) ?? $0.createdAt) > (GiriEventPresentation.date($1) ?? $1.createdAt) }
+        guard !events.isEmpty else { return }
+        recordsRequest = GiriSummaryRecordsRequest(title: title, eventIDs: events.map(\.id))
+    }
+
+    /// 件数の行。押すと、その件数に入った大会の一覧を開く（0件の時は押せない）。
+    private func recordsRow(_ title: String, count: Int, metric: GiriSummaryMetric, listTitle: String? = nil) -> some View {
+        Button { openRecords(listTitle ?? title, metric) } label: {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(count)件").font(.body.weight(.medium)).foregroundStyle(.primary)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
     }
 
     /// どこまで進んだか（大会ごとの段階の数が違っても、予選〜決勝の深さで比べる）。
@@ -155,7 +201,7 @@ struct GiriResultsView: View {
             let kinds = StageKind.allCases.filter { $0.depth != nil }.reversed()
             ForEach(Array(kinds.enumerated()), id: \.element) { index, kind in
                 if index > 0 { Divider().overlay(appSeparatorColor) }
-                summaryRow(kind.title, "\(summary.furthest[kind] ?? 0)件")
+                recordsRow(kind.title, count: summary.furthest[kind] ?? 0, metric: .furthest(kind), listTitle: "\(kind.title)まで進んだ大会")
             }
         }.padding(14).appTintedCard(accentColor: AppSectionAccent.venue)
     }
@@ -284,19 +330,19 @@ struct GiriResultsView: View {
         VStack(alignment: .leading, spacing: 14) {
             AppCardSectionTitle(title: "最終成績", systemImage: "trophy", accentColor: AppSectionAccent.ticket)
             HStack(spacing: 0) {
-                metric("優勝", summary.champions, image: "trophy.fill", color: accent)
+                metric("優勝", summary.champions, image: "trophy.fill", color: accent, opens: .champions)
                 Divider().overlay(appSeparatorColor)
-                metric("準優勝", summary.runnersUp, image: "medal.fill", color: .secondary)
+                metric("準優勝", summary.runnersUp, image: "medal.fill", color: .secondary, opens: .runnersUp)
                 Divider().overlay(appSeparatorColor)
-                metric("3位", summary.thirds, image: "3.circle.fill", color: AppSectionAccent.ticket)
+                metric("3位", summary.thirds, image: "3.circle.fill", color: AppSectionAccent.ticket, opens: .thirds)
                 Divider().overlay(appSeparatorColor)
-                metric("ベスト4", summary.bestFours, image: "rosette", color: AppSectionAccent.artist)
+                metric("ベスト4", summary.bestFours, image: "rosette", color: AppSectionAccent.artist, opens: .bestFours)
             }.frame(height: 72)
             Divider().overlay(appSeparatorColor)
-            summaryRow("決勝進出（優勝・準優勝を含む）", "\(summary.finalists)件")
+            recordsRow("決勝進出（優勝・準優勝を含む）", count: summary.finalists, metric: .finalists, listTitle: "決勝に進出した大会")
             Divider().overlay(appSeparatorColor)
             if otherPlaced > 0 {
-                summaryRow("ベスト8・その他の入賞", "\(otherPlaced)件")
+                recordsRow("ベスト8・その他の入賞", count: otherPlaced, metric: .otherPlaced)
                 Divider().overlay(appSeparatorColor)
             }
             // 個人戦とチーム戦の両方がある時だけ、優勝の内訳を出す（合計は上の数）。
@@ -304,13 +350,66 @@ struct GiriResultsView: View {
                 summaryRow("優勝の内訳", "個人戦\(summary.individualChampions)・チーム戦\(summary.teamChampions)")
                 Divider().overlay(appSeparatorColor)
             }
-            summaryRow("終了した大会", "\(summary.completed)件")
+            recordsRow("終了した大会", count: summary.completed, metric: .completed)
         }.padding(14).appTintedCard(accentColor: AppSectionAccent.ticket)
     }
-    private func metric(_ title: String, _ count: Int, image: String, color: Color) -> some View {
-        VStack(spacing: 5) {
-            Label(title, systemImage: image).font(.caption.weight(.medium)).foregroundStyle(color)
-            Text("\(count)").font(.system(size: appFontSize(26), weight: .bold, design: .rounded)).foregroundStyle(.primary)
-        }.frame(maxWidth: .infinity)
+    /// 優勝・準優勝などの数。押すと、その結果の大会の一覧を開く（0の時は押せない）。
+    private func metric(_ title: String, _ count: Int, image: String, color: Color, opens: GiriSummaryMetric) -> some View {
+        Button { openRecords("\(title)の大会", opens) } label: {
+            VStack(spacing: 5) {
+                Label(title, systemImage: image).font(.caption.weight(.medium)).foregroundStyle(color)
+                Text("\(count)").font(.system(size: appFontSize(26), weight: .bold, design: .rounded)).foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
+        .accessibilityHint(count == 0 ? "" : "\(title)の大会を表示します")
+    }
+}
+
+/// 戦績のまとめの数値に入った大会の一覧。大会一覧と同じカードで、押すと結果入力、長押しで詳細。
+private struct GiriSummaryRecordsPage: View {
+    @EnvironmentObject private var store: GiriStore
+    @EnvironmentObject private var navigation: GiriNavigation
+    let title: String
+    let eventIDs: [String]
+    @State private var entryRequest: GiriResultRequest?
+    private var events: [GiriEvent] { eventIDs.compactMap { id in store.events.first { $0.id == id } } }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack {
+                    Text(title).font(.system(size: appFontSize(18), weight: .bold, design: .rounded))
+                    Spacer()
+                    Text("\(events.count)件").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 8)
+                if events.isEmpty {
+                    CenteredEmptyMessage(systemImage: "trophy", title: "該当する大会がありません")
+                        .frame(maxWidth: .infinity, minHeight: 145)
+                }
+                ForEach(events) { event in
+                    Button { entryRequest = GiriResultRequest(eventID: event.id) } label: {
+                        GiriEventCard(event: event, showsResult: true)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button { entryRequest = GiriResultRequest(eventID: event.id) } label: { Label("結果を記録", systemImage: "square.and.pencil") }
+                        Button { navigation.openEventDetail(event.id) } label: { Label("詳細", systemImage: "info.circle") }
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 6)
+                }
+            }.padding(.bottom, 104)
+        }
+        .background(appBackgroundColor)
+        .giriNavigationBarStyle()
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $entryRequest) { request in
+            GiriResultEntry(eventID: request.eventID, initialRoundID: request.roundID, initialStageID: request.stageID)
+        }
     }
 }

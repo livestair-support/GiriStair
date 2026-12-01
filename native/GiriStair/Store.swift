@@ -703,70 +703,7 @@ final class GiriStore: ObservableObject {
     }
     private static func renamePlayer(from old: String, to name: String, in next: inout GiriDocument) {
         let key = playerSearchKey(old)
-        func rename(_ value: String) -> String { playerSearchKey(value) == key ? name : value }
-        // 0.28：サイトのタッグの相手。
-        for index in next.onlineSites.indices where !next.onlineSites[index].tagPartner.isEmpty {
-            next.onlineSites[index].tagPartner = rename(next.onlineSites[index].tagPartner)
-        }
-        for index in next.events.indices where !next.events[index].tagPartner.isEmpty {
-            next.events[index].tagPartner = rename(next.events[index].tagPartner)
-        }
-        for index in next.events.indices {
-            // 団体の主催者名はプレイヤーの名前変更で変えない。
-            if !next.events[index].organizerIsGroup { next.events[index].organizer = rename(next.events[index].organizer) }
-            next.events[index].coOrganizers = next.events[index].coOrganizers.map(rename)
-            next.events[index].mcs = next.events[index].mcs.map(rename)
-            next.events[index].judges = next.events[index].judges.map(rename)
-            next.events[index].reserves = next.events[index].reserves.map(rename)
-            next.events[index].participants = next.events[index].participants.map(rename)
-            for team in next.events[index].teams.indices { next.events[index].teams[team].members = next.events[index].teams[team].members.map(rename) }
-            for standing in next.events[index].standings.indices { next.events[index].standings[standing].playerNames = next.events[index].standings[standing].playerNames.map(rename) }
-            if var result = next.events[index].tournamentResult {
-                result.members = result.members.map(rename)
-                for stage in result.stages.indices {
-                    result.stages[stage].opponents = result.stages[stage].opponents.map(rename)
-                    result.stages[stage].advancedWith = result.stages[stage].advancedWith.map(rename)
-                    result.stages[stage].members = result.stages[stage].members.map(rename)
-                    result.stages[stage].absentMembers = result.stages[stage].absentMembers.map(rename)
-                    for lap in result.stages[stage].laps.indices {
-                        result.stages[stage].laps[lap].opponents = result.stages[stage].laps[lap].opponents.map(rename)
-                        for other in result.stages[stage].laps[lap].others.indices {
-                            result.stages[stage].laps[lap].others[other].name = rename(result.stages[stage].laps[lap].others[other].name)
-                        }
-                    }
-                }
-                next.events[index].tournamentResult = result
-            }
-            // 0.26：組手・組み合わせ・会の中の結果の名前も変える。
-            next.events[index].kumiteMains = next.events[index].kumiteMains.map(rename)
-            for bout in next.events[index].kumiteBouts.indices {
-                next.events[index].kumiteBouts[bout].mains = next.events[index].kumiteBouts[bout].mains.map(rename)
-                next.events[index].kumiteBouts[bout].opponents = next.events[index].kumiteBouts[bout].opponents.map(rename)
-            }
-            for board in next.events[index].stageBoards.indices {
-                for block in next.events[index].stageBoards[board].blocks.indices {
-                    next.events[index].stageBoards[board].blocks[block].members = next.events[index].stageBoards[board].blocks[block].members.map(rename)
-                    next.events[index].stageBoards[board].blocks[block].winners = next.events[index].stageBoards[board].blocks[block].winners.map(rename)
-                }
-            }
-            for item in next.events[index].sideResults.indices {
-                next.events[index].sideResults[item].members = next.events[index].sideResults[item].members.map(rename)
-            }
-        }
-        for index in next.groups.indices { next.groups[index].members = next.groups[index].members.map(rename) }
-        for index in next.notes.indices {
-            if next.notes[index].isOthersAnswer { next.notes[index].answerer = rename(next.notes[index].answerer) }
-            next.notes[index].promptAuthor = rename(next.notes[index].promptAuthor)
-            for record in next.notes[index].answerRecords.indices where !next.notes[index].answerRecords[record].answerer.isEmpty {
-                next.notes[index].answerRecords[record].answerer = rename(next.notes[index].answerRecords[record].answerer)
-            }
-            // 0.28：チーム回答の原案の人。
-            for record in next.notes[index].answerRecords.indices where !next.notes[index].answerRecords[record].drafter.isEmpty {
-                next.notes[index].answerRecords[record].drafter = rename(next.notes[index].answerRecords[record].drafter)
-            }
-        }
-        next.preferences.selfAliases = next.preferences.selfAliases.map(rename)
-        if playerSearchKey(next.preferences.selfName) == key { next.preferences.selfName = name }
+        giriMapPersonNames(in: &next) { playerSearchKey($0) == key ? name : $0 }
     }
 
     func saveVenue(_ candidate: GiriVenue) throws {
@@ -1394,6 +1331,79 @@ func giriDeletedEventRemainingDays(_ entry: GiriDeletedEvent, now: Date = Date()
     return remaining <= 0 ? 0 : Int((remaining / 86400).rounded(.up))
 }
 
+
+/// 人の名前を持つ欄をすべて transform で書き換える（プレイヤーの名前の変更・統合で使う）。
+/// 人の名前の欄を足した時は、ここにも足す。回帰テスト（DomainRegression）は、文書の文字の欄がすべて
+/// 「人の名前」か「それ以外」に分けられていること、人の名前の欄がここで書き換わることを確かめる。
+/// 変えないもの：団体が主催の会の主催者名、参加者ページの読み取りの写し、プレイヤー自身の名前・別名義（プレイヤーの保存で変える）。
+func giriMapPersonNames(in document: inout GiriDocument, _ transform: (String) -> String) {
+    // 0.28：サイトのタッグの相手。
+    for index in document.onlineSites.indices where !document.onlineSites[index].tagPartner.isEmpty {
+        document.onlineSites[index].tagPartner = transform(document.onlineSites[index].tagPartner)
+    }
+    for index in document.events.indices { giriMapPersonNames(in: &document.events[index], transform) }
+    // 最近削除した会も変える（戻した時に以前の名前で出ないように）。
+    for index in document.deletedEvents.indices { giriMapPersonNames(in: &document.deletedEvents[index].event, transform) }
+    for index in document.groups.indices { document.groups[index].members = document.groups[index].members.map(transform) }
+    for index in document.notes.indices {
+        if document.notes[index].isOthersAnswer { document.notes[index].answerer = transform(document.notes[index].answerer) }
+        document.notes[index].promptAuthor = transform(document.notes[index].promptAuthor)
+        for record in document.notes[index].answerRecords.indices where !document.notes[index].answerRecords[record].answerer.isEmpty {
+            document.notes[index].answerRecords[record].answerer = transform(document.notes[index].answerRecords[record].answerer)
+        }
+        // 0.28：チーム回答の原案の人。
+        for record in document.notes[index].answerRecords.indices where !document.notes[index].answerRecords[record].drafter.isEmpty {
+            document.notes[index].answerRecords[record].drafter = transform(document.notes[index].answerRecords[record].drafter)
+        }
+    }
+    document.preferences.selfAliases = document.preferences.selfAliases.map(transform)
+    document.preferences.selfName = transform(document.preferences.selfName)
+}
+
+/// 1つの会の人の名前の欄を書き換える（giriMapPersonNames(in: GiriDocument) から使う）。
+func giriMapPersonNames(in event: inout GiriEvent, _ transform: (String) -> String) {
+    if !event.tagPartner.isEmpty { event.tagPartner = transform(event.tagPartner) }
+    // 団体の主催者名はプレイヤーの名前変更で変えない。
+    if !event.organizerIsGroup { event.organizer = transform(event.organizer) }
+    event.coOrganizers = event.coOrganizers.map(transform)
+    event.mcs = event.mcs.map(transform)
+    event.judges = event.judges.map(transform)
+    event.reserves = event.reserves.map(transform)
+    event.participants = event.participants.map(transform)
+    for team in event.teams.indices { event.teams[team].members = event.teams[team].members.map(transform) }
+    for standing in event.standings.indices { event.standings[standing].playerNames = event.standings[standing].playerNames.map(transform) }
+    if var result = event.tournamentResult {
+        result.members = result.members.map(transform)
+        for stage in result.stages.indices {
+            result.stages[stage].opponents = result.stages[stage].opponents.map(transform)
+            result.stages[stage].advancedWith = result.stages[stage].advancedWith.map(transform)
+            result.stages[stage].members = result.stages[stage].members.map(transform)
+            result.stages[stage].absentMembers = result.stages[stage].absentMembers.map(transform)
+            for lap in result.stages[stage].laps.indices {
+                result.stages[stage].laps[lap].opponents = result.stages[stage].laps[lap].opponents.map(transform)
+                for other in result.stages[stage].laps[lap].others.indices {
+                    result.stages[stage].laps[lap].others[other].name = transform(result.stages[stage].laps[lap].others[other].name)
+                }
+            }
+        }
+        event.tournamentResult = result
+    }
+    // 0.26：組手・組み合わせ・会の中の結果の名前も変える。
+    event.kumiteMains = event.kumiteMains.map(transform)
+    for bout in event.kumiteBouts.indices {
+        event.kumiteBouts[bout].mains = event.kumiteBouts[bout].mains.map(transform)
+        event.kumiteBouts[bout].opponents = event.kumiteBouts[bout].opponents.map(transform)
+    }
+    for board in event.stageBoards.indices {
+        for block in event.stageBoards[board].blocks.indices {
+            event.stageBoards[board].blocks[block].members = event.stageBoards[board].blocks[block].members.map(transform)
+            event.stageBoards[board].blocks[block].winners = event.stageBoards[board].blocks[block].winners.map(transform)
+        }
+    }
+    for item in event.sideResults.indices {
+        event.sideResults[item].members = event.sideResults[item].members.map(transform)
+    }
+}
 
 /// 0.27：アプリのテーマ（GiriDocument の preferences.theme）を、共通部品が色を決める appearanceMode へ写す。
 func giriSynchronizeAppearanceMode(_ theme: String) {
