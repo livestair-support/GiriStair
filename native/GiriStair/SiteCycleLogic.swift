@@ -2296,3 +2296,13 @@ func siteListStatus(_ site: OnlineSite, cycles: [SiteSeasonCycle], now: Date = D
     if let date = settings.notBefore, date > now { return GiriOnlineStatus(phase: "開始前", label: "投稿開始", date: date, isActive: false) }
     return GiriOnlineStatus(phase: "次のお題待ち", label: "", date: nil, isActive: false)
 }
+
+// MARK: - 0.39 監視用の回（docs/architecture/04_competition_rules.md §8-1）
+
+/// 監視用の回の中身か：通常サイトの日程の回で、参加・見送り・興味あり・キャンセル・結果・日程の手直しがないもの。
+/// こうした回は日程からいつでも作り直せるので、日程から作った回は保存しない（GiriStore）。
+func giriIsMonitoringCycle(_ event: GiriEvent) -> Bool {
+    event.onlineSiteId != nil && event.cycleKey != nil && !event.isParticipating && !event.siteSkipped && !event.isInterested
+        && event.status != .canceled && !event.hasCycleResult && !event.siteScheduleCustomized
+        && event.tournamentResult == nil && event.standings.isEmpty
+}
