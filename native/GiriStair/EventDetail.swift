@@ -65,6 +65,10 @@ struct GiriEventDetail: View {
                         }.appEventDetailCardStyle(accentColor: AppSectionAccent.ticket)
                     }
                     thoughtsLink(event)
+                    // 0.37：出題リスト（この会に使う予定・使ったお題）。自分が主催の会と、使用のある会に出す。
+                    if event.isHosted(byKeys: store.preferences.selfKeys) || store.notes.contains(where: { $0.uses.contains { $0.eventID == event.id } }) {
+                        GiriPromptSetSection(event: event)
+                    }
                     if event.eventFormat.hasOnlineRounds {
                         // 0.17：新しい段階を上に。各段階は畳める（いちばん新しい段階だけ開いておく）。
                         // 0.33：敗退した後の、結果もお題・回答もない回（勝ち進んでいない回）は出さない。

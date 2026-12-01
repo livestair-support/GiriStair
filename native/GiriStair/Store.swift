@@ -1465,6 +1465,19 @@ func giriMapPersonNames(in document: inout GiriDocument, _ transform: (String) -
         for record in document.notes[index].answerRecords.indices where !document.notes[index].answerRecords[record].drafter.isEmpty {
             document.notes[index].answerRecords[record].drafter = transform(document.notes[index].answerRecords[record].drafter)
         }
+        // 0.37：共同作題者、出題したい相手・実際に出題した相手・印象的だった回答者、提供先の主催者。
+        document.notes[index].coAuthors = document.notes[index].coAuthors.map(transform)
+        for use in document.notes[index].uses.indices {
+            document.notes[index].uses[use].intendedPlayers = document.notes[index].uses[use].intendedPlayers.map(transform)
+            document.notes[index].uses[use].actualPlayers = document.notes[index].uses[use].actualPlayers.map(transform)
+            if var review = document.notes[index].uses[use].review {
+                review.notablePlayers = review.notablePlayers.map(transform)
+                document.notes[index].uses[use].review = review
+            }
+        }
+        for provision in document.notes[index].provisions.indices where !document.notes[index].provisions[provision].organizer.isEmpty {
+            document.notes[index].provisions[provision].organizer = transform(document.notes[index].provisions[provision].organizer)
+        }
     }
     document.preferences.selfAliases = document.preferences.selfAliases.map(transform)
     document.preferences.selfName = transform(document.preferences.selfName)

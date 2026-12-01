@@ -903,12 +903,28 @@ struct ThoughtNote: Codable, Equatable, Identifiable {
     var participates: Bool? = nil
     /// 0.35：お題のページのURL（ネット大喜利の各お題）。空は以前の版と同じで、JSONに書かない。
     var url: String = ""
+    /// 0.37：お題の管理（自分のお題）。どれも値がある時だけ書く（docs/architecture/05_prompts_answers.md）。
+    /// 自由タグ・完成状態（GiriPromptDraftState の値。空は未設定）・優先（スター）・共同作題者。
+    var promptTags: [String] = []
+    var draftState: String = ""
+    var isStarred: Bool = false
+    var coAuthors: [String] = []
+    /// 出題の意図・想定している回答の方向・出典（元のお題など）。
+    var intent: String = ""
+    var answerDirection: String = ""
+    var sourceNote: String = ""
+    /// 改題・派生の元のお題。
+    var derivedFromID: String? = nil
+    /// 使用予定・使用履歴（使うたびに1件）と、提供の記録。
+    var uses: [GiriPromptUse] = []
+    var provisions: [GiriPromptProvision] = []
 }
 
 extension ThoughtNote {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, createdAt, updatedAt, body, eventId, roundId, prompt, answers, used, imageDataBase64, answerRecords, isOthersAnswer, answerer, usesAnswerRecords, answerCategory
         case promptAuthor, promptRevised, format, resultStageId, memo, promptStyle, participates, url
+        case promptTags, draftState, isStarred, coAuthors, intent, answerDirection, sourceNote, derivedFromID, uses, provisions
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -950,6 +966,16 @@ extension ThoughtNote {
         promptStyle = try c.decodeIfPresent(String.self, forKey: .promptStyle) ?? ""
         participates = try c.decodeIfPresent(Bool.self, forKey: .participates)
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        promptTags = try c.decodeIfPresent([String].self, forKey: .promptTags) ?? []
+        draftState = try c.decodeIfPresent(String.self, forKey: .draftState) ?? ""
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+        coAuthors = try c.decodeIfPresent([String].self, forKey: .coAuthors) ?? []
+        intent = try c.decodeIfPresent(String.self, forKey: .intent) ?? ""
+        answerDirection = try c.decodeIfPresent(String.self, forKey: .answerDirection) ?? ""
+        sourceNote = try c.decodeIfPresent(String.self, forKey: .sourceNote) ?? ""
+        derivedFromID = try c.decodeIfPresent(String.self, forKey: .derivedFromID)
+        uses = try c.decodeIfPresent([GiriPromptUse].self, forKey: .uses) ?? []
+        provisions = try c.decodeIfPresent([GiriPromptProvision].self, forKey: .provisions) ?? []
 
         try validate()
     }
@@ -993,6 +1019,16 @@ extension ThoughtNote {
         try c.encode(promptStyle, forKey: .promptStyle)
         try c.encodeIfPresent(participates, forKey: .participates)
         if !url.isEmpty { try c.encode(url, forKey: .url) }
+        if !promptTags.isEmpty { try c.encode(promptTags, forKey: .promptTags) }
+        if !draftState.isEmpty { try c.encode(draftState, forKey: .draftState) }
+        if isStarred { try c.encode(isStarred, forKey: .isStarred) }
+        if !coAuthors.isEmpty { try c.encode(coAuthors, forKey: .coAuthors) }
+        if !intent.isEmpty { try c.encode(intent, forKey: .intent) }
+        if !answerDirection.isEmpty { try c.encode(answerDirection, forKey: .answerDirection) }
+        if !sourceNote.isEmpty { try c.encode(sourceNote, forKey: .sourceNote) }
+        try c.encodeIfPresent(derivedFromID, forKey: .derivedFromID)
+        if !uses.isEmpty { try c.encode(uses, forKey: .uses) }
+        if !provisions.isEmpty { try c.encode(provisions, forKey: .provisions) }
     }
 }
 
@@ -1993,6 +2029,10 @@ extension ThoughtNote {
         try validID(id)
         try uniqueIDs(answerRecords)
         try answerRecords.forEach { try $0.validate() }
+        // 0.37：使用・提供の ID は重複させない。振り返りの評価は 1〜3。
+        try uniqueIDs(uses); try uniqueIDs(provisions)
+        for use in uses { try validID(use.id); if let rating = use.review?.rating { try require((1...3).contains(rating), "振り返りの評価が不正です。") } }
+        for provision in provisions { try validID(provision.id) }
     }
 }
 extension GiriPlayer { func validate() throws { try validID(id); try require(!name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "プレイヤー名がありません。") } }

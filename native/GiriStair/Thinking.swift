@@ -31,7 +31,15 @@ struct GiriThinkingView: View {
     @State private var answerSearch = ""
     @State private var promptSearch = ""
     @State private var path: [GiriThoughtDestination] = []
-    @State private var usedFilter = "all"
+    /// 0.37：お題作成モードのよく使う切り替え・詳しい絞り込み・並び（端末に残す）・複数選択。
+    @State private var promptQuick: GiriPromptQuickFilter = .all
+    @State private var promptFilter = GiriPromptFilter()
+    @State private var showingPromptFilter = false
+    @AppStorage("giriPromptSort") private var promptSortRaw = GiriPromptSort.created.rawValue
+    @State private var selectingPrompts = false
+    @State private var selectedPromptIDs: Set<String> = []
+    @State private var bulkSheet: GiriPromptBulkSheet?
+    @State private var bulkDeleting = false
     @State private var editing: ThoughtNote?
     @State private var creating: GiriThoughtCreation?
     @State private var deleteCandidate: ThoughtNote?
@@ -77,9 +85,37 @@ struct GiriThinkingView: View {
                 case .prompt(let eventID, _): GiriThoughtsForEvent(eventID: eventID)
                 }
             }
+            // 0.37：お題作成モードの絞り込み・まとめて操作。
+            .sheet(isPresented: $showingPromptFilter) {
+                NavigationStack {
+                    GiriPromptFilterSheet(filter: $promptFilter) { filter in visiblePrompts(quick: promptQuick, filter: filter).count }
+                }
+            }
+            .sheet(item: $bulkSheet) { sheet in
+                NavigationStack {
+                    switch sheet {
+                    case .tags:
+                        GiriPromptBulkTagSheet(noteIDs: selectedPromptsInOrder)
+                    case .event:
+                        GiriPromptEventPickerSheet(title: "会の出題リストに足す") { event in addSelectedPrompts(to: event) }
+                    case .provision:
+                        GiriPromptProvisionEditor(noteIDs: selectedPromptsInOrder, provision: GiriPromptProvision(providedAt: Date()), isNew: true)
+                    }
+                }
+            }
+            .giriDeleteAlert("\(selectedPromptIDs.count)件のお題を削除しますか？", isPresented: $bulkDeleting,
+                             message: "選んだお題と、その使用・提供・回答の記録を削除します。") {
+                let ids = selectedPromptIDs
+                store.run {
+                    for id in ids { try store.deleteNote(id) }
+                    playLiveStairDeleteFeedback()
+                }
+                selectedPromptIDs = []
+                selectingPrompts = false
+            }
             .giriDeleteAlert(deleteCandidate.map(thoughtDeleteTitle) ?? "削除しますか？",
                              isPresented: Binding(get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }),
-                             message: deleteCandidate.map { "「\(thoughtTitle($0))」を削除します。" } ?? "") {
+                             message: deleteCandidate.map { "「\(thoughtTitle($0))」を削除します。" + giriPromptRecordsDeleteNote($0) } ?? "") {
                 guard let note = deleteCandidate else { return }
                 store.run { try store.deleteNote(note.id); playLiveStairDeleteFeedback() }
                 deleteCandidate = nil
@@ -99,6 +135,8 @@ struct GiriThinkingView: View {
         // 見えなくなった方の検索欄にキーボードが残らないようにする（入力した文字は残す）。
         .onChange(of: promptMode) { _, _ in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            selectingPrompts = false
+            selectedPromptIDs = []
         }
     }
 
@@ -209,6 +247,94 @@ struct GiriThinkingView: View {
             modeList(prompt: true, now: now)
         }
         .background(appBackgroundColor)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if promptMode && selectingPrompts { promptBulkBar }
+        }
+    }
+
+    /// 0.37：選んだお題（一覧の並びのまま）。
+    private var selectedPromptsInOrder: [String] {
+        store.notes.filter { selectedPromptIDs.contains($0.id) }.map(\.id)
+    }
+
+    /// 0.37：自分のお題の行。選んでいる間は、押すと選ぶ／外す。
+    private func promptRow(_ note: ThoughtNote) -> some View {
+        Button {
+            if selectingPrompts {
+                if selectedPromptIDs.contains(note.id) { selectedPromptIDs.remove(note.id) } else { selectedPromptIDs.insert(note.id) }
+            } else {
+                path.append(.note(note.id))
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                if selectingPrompts {
+                    Image(systemName: selectedPromptIDs.contains(note.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selectedPromptIDs.contains(note.id) ? accentActionColor : Color.secondary)
+                        .accessibilityLabel(selectedPromptIDs.contains(note.id) ? "選んでいる" : "選んでいない")
+                }
+                GiriThoughtCard(note: note, event: eventFor(note))
+            }
+        }
+        .buttonStyle(.plain).thoughtCardRow()
+        .contextMenu { if !selectingPrompts { noteMenu(note) } }
+    }
+
+    /// 0.37：選んだお題をまとめて操作する（優先・完成状態・タグ・会の出題リスト・提供・削除）。
+    private var promptBulkBar: some View {
+        HStack(spacing: 14) {
+            Text("\(selectedPromptIDs.count)件を選択").font(.subheadline.weight(.semibold)).monospacedDigit()
+            Spacer(minLength: 8)
+            Button("すべて選ぶ") { selectedPromptIDs = Set(visiblePrompts(quick: promptQuick, filter: promptFilter).map(\.id)) }
+            Menu {
+                Button("優先にする", systemImage: "star") { bulkUpdate { $0.isStarred = true } }
+                Button("優先を外す", systemImage: "star.slash") { bulkUpdate { $0.isStarred = false } }
+                Menu("完成状態") {
+                    Button("未設定") { bulkUpdate { $0.draftState = "" } }
+                    ForEach(GiriPromptDraftState.allCases) { state in
+                        Button(state.title) { bulkUpdate { $0.draftState = state.rawValue } }
+                    }
+                }
+                Button("タグを足す", systemImage: "number") { bulkSheet = .tags }
+                Button("会の出題リストに足す", systemImage: "list.number") { bulkSheet = .event }
+                Button("提供として記録", systemImage: "paperplane") { bulkSheet = .provision }
+                Button("削除", systemImage: "trash", role: .destructive) { bulkDeleting = true }
+            } label: {
+                Label("まとめて操作", systemImage: "ellipsis.circle")
+            }
+            .disabled(selectedPromptIDs.isEmpty)
+        }
+        .font(.subheadline)
+        .tint(accentActionColor)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(appHeaderColor)
+    }
+
+    private func bulkUpdate(_ change: (inout ThoughtNote) -> Void) {
+        let now = Date()
+        var changed: [ThoughtNote] = []
+        for note in store.notes where selectedPromptIDs.contains(note.id) {
+            var value = note
+            change(&value)
+            value.updatedAt = now
+            changed.append(value)
+        }
+        store.run { try store.saveNotes(changed); playLiveStairSaveFeedback() }
+    }
+
+    /// 選んだお題を、会の出題リストの最後に使用予定として足す。
+    private func addSelectedPrompts(to event: GiriEvent) {
+        var order = giriPromptSet(eventID: event.id, notes: store.notes).count
+        var changed: [ThoughtNote] = []
+        for note in store.notes where selectedPromptIDs.contains(note.id) {
+            changed.append(giriNoteAddingUse(note, eventID: event.id, order: order))
+            order += 1
+        }
+        store.run { try store.saveNotes(changed); playLiveStairSaveFeedback() }
+        selectedPromptIDs = []
+        selectingPrompts = false
     }
 
     private func modeList(prompt: Bool, now: Date) -> some View {
@@ -242,19 +368,50 @@ struct GiriThinkingView: View {
         }
     }
 
+    /// 0.37：お題作成モードの上：よく使う切り替え・検索・絞り込み・並び・選択。
     private var promptFilters: some View {
         VStack(spacing: 12) {
-            HStack {
-                Text("使用状況").font(.subheadline).foregroundStyle(.secondary)
-                Spacer()
-                Picker("使用状況", selection: $usedFilter) {
-                    Text("すべて").tag("all")
-                    Text("未使用").tag("unused")
-                    Text("使用済み").tag("used")
-                }.labelsHidden().pickerStyle(.menu).tint(.primary)
+            Picker("お題の切り替え", selection: $promptQuick) {
+                ForEach(GiriPromptQuickFilter.allCases) { Text($0.title).tag($0) }
             }
-            AppSearchField(text: $promptSearch, placeholder: "お題・メモを検索")
+            .pickerStyle(.segmented)
+            .tint(AppSectionAccent.memo)
+            .accessibilityIdentifier("prompt-quick-filter")
+            AppSearchField(text: $promptSearch, placeholder: "お題・メモ・タグ・会・提供先を検索")
+            HStack(spacing: 14) {
+                Button { showingPromptFilter = true } label: {
+                    Label(promptFilter.activeCount == 0 ? "絞り込み" : "絞り込み \(promptFilter.activeCount)", systemImage: "line.3.horizontal.decrease.circle")
+                }
+                if promptFilter.activeCount > 0 {
+                    Button("解除") { promptFilter = GiriPromptFilter() }
+                }
+                Spacer(minLength: 8)
+                Menu {
+                    Picker("並び", selection: $promptSortRaw) {
+                        ForEach(GiriPromptSort.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down").frame(width: 32, height: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel("並び（\((GiriPromptSort(rawValue: promptSortRaw) ?? .created).title)）")
+                Button(selectingPrompts ? "完了" : "選択") {
+                    selectingPrompts.toggle()
+                    if !selectingPrompts { selectedPromptIDs = [] }
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .tint(accentActionColor)
+            .buttonStyle(.borderless)
         }
+    }
+
+    /// 0.37：お題作成モードに出す自分のお題（切り替え・絞り込み・検索・並びの順）。
+    private func visiblePrompts(quick: GiriPromptQuickFilter, filter: GiriPromptFilter) -> [ThoughtNote] {
+        let matched = store.notes.filter {
+            $0.isOwnPrompt && giriPromptMatches($0, quick: quick) && giriPromptMatches($0, filter: filter)
+                && giriPromptSearchMatches($0, query: promptSearch, events: store.events)
+        }
+        return giriSortedPrompts(matched, sort: GiriPromptSort(rawValue: promptSortRaw) ?? .created, events: store.events)
     }
 
     private func eventFor(_ note: ThoughtNote) -> GiriEvent? { store.events.first { $0.id == note.eventId } }
@@ -266,14 +423,34 @@ struct GiriThinkingView: View {
     }
 
     @ViewBuilder private var promptContent: some View {
-        let prompts = store.notes.filter {
-            $0.kind == .prompts && (usedFilter == "all" || $0.used == (usedFilter == "used")) && thoughtSearchMatches($0, event: eventFor($0), query: promptSearch)
-        }.sorted { $0.updatedAt > $1.updatedAt }
-        thoughtSectionHeading("保存したお題", symbol: "lightbulb", count: prompts.count)
-        if prompts.isEmpty {
-            emptyCard(promptSearch.isEmpty ? "お題がありません" : "該当する記録がありません", symbol: "lightbulb")
+        let prompts = visiblePrompts(quick: promptQuick, filter: promptFilter)
+        let statistics = giriPromptStatistics(store.notes)
+        thoughtSectionHeading("自分のお題", symbol: "lightbulb", count: prompts.count)
+        if statistics.created > 0 {
+            // 作ったお題の数は、何度使っても1件。延べの使用回数は使った記録の数（以前の使用済みの印は回数に入れない）。
+            Text("作った \(statistics.created)・使用済み \(statistics.usedPrompts)（延べ \(statistics.useCount)回）・予定 \(statistics.planned)・提供 \(statistics.providedPrompts)")
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                .padding(.horizontal, 18).padding(.bottom, 4)
         }
-        ForEach(prompts) { note in noteRow(note) }
+        if prompts.isEmpty {
+            emptyCard(promptSearch.isEmpty && promptFilter.activeCount == 0 && promptQuick == .all ? "お題がありません" : "該当するお題がありません", symbol: "lightbulb")
+        }
+        ForEach(prompts) { note in promptRow(note) }
+        let shelved = store.notes.filter { $0.isOwnPrompt && $0.isShelvedPrompt }.count
+        if shelved > 0 && !promptFilter.includesShelved {
+            Button("保留・没のお題 \(shelved)件も出す") { promptFilter.includesShelved = true }
+                .font(.subheadline).tint(accentActionColor)
+                .padding(.horizontal, 18).padding(.vertical, 6)
+        }
+        // 0.37：検索した時は、会・サイトで出たお題（他の人のお題）からも探す。
+        if !promptSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let others = store.notes.filter { $0.kind == .answers && thoughtSearchMatches($0, event: eventFor($0), query: promptSearch) }
+                .sorted { $0.updatedAt > $1.updatedAt }
+            if !others.isEmpty {
+                thoughtSectionHeading("会・サイトで出たお題", symbol: "text.bubble", count: others.count)
+                ForEach(others.prefix(50)) { note in noteRow(note) }
+            }
+        }
         let free = store.notes.filter { $0.kind == .free && thoughtSearchMatches($0, event: eventFor($0), query: promptSearch) }
             .sorted { $0.updatedAt > $1.updatedAt }
         if !free.isEmpty {
@@ -411,9 +588,21 @@ struct GiriThinkingView: View {
     @ViewBuilder private func noteMenu(_ note: ThoughtNote) -> some View {
         Button("編集", systemImage: "pencil") { editing = note }
         if note.kind == .prompts {
-            Button(note.used ? "未使用に戻す" : "使用済みにする", systemImage: note.used ? "arrow.uturn.backward" : "checkmark.circle") {
-                var changed = note; changed.used.toggle(); changed.updatedAt = Date()
+            Button(note.isStarred ? "優先を外す" : "優先にする", systemImage: note.isStarred ? "star.slash" : "star") {
+                var changed = note; changed.isStarred.toggle(); changed.updatedAt = Date()
                 store.run { try store.saveNote(changed) }
+            }
+            // 0.37：使った記録（使用）がある時は、お題の画面で使用を直す。以前の使用済みの印だけの時は外せる。
+            if !note.isPromptUsed {
+                Button("使用済みにする", systemImage: "checkmark.circle") {
+                    var changed = note; changed.used = true; changed.updatedAt = Date()
+                    store.run { try store.saveNote(changed) }
+                }
+            } else if note.hasLegacyUseOnly {
+                Button("未使用に戻す", systemImage: "arrow.uturn.backward") {
+                    var changed = note; changed.used = false; changed.updatedAt = Date()
+                    store.run { try store.saveNote(changed) }
+                }
             }
         } else if note.kind == .answers {
             GiriThoughtShareActions(note: note, event: eventFor(note))
@@ -427,6 +616,12 @@ struct GiriThinkingView: View {
             .appTintedCard(accentColor: AppSectionAccent.memo)
             .thoughtCardRow()
     }
+}
+
+/// 0.37：お題作成モードのまとめて操作で開くシート。
+private enum GiriPromptBulkSheet: String, Identifiable {
+    case tags, event, provision
+    var id: String { rawValue }
 }
 
 private struct ThoughtPostingGroup: Identifiable {
@@ -863,6 +1058,10 @@ private struct GiriThoughtNotePage: View {
                 if !pinned { contextSection(note) }
                 if note.kind == .answers {
                     GiriNoteSections(note: note, event: event, mode: $mode, pinned: $pinned)
+                } else if note.kind == .prompts {
+                    // 0.37：自分のお題は、お題・想定回答／他の人の回答に加えて、状態・使用・提供を出す。
+                    GiriNoteSections(note: note, event: event, mode: $mode, pinned: $pinned)
+                    if !pinned { GiriPromptManagementSections(noteID: note.id) }
                 } else {
                     Section { GiriThoughtNoteRows(note: note, event: event, onEdit: { editing = true }) }
                         .appSectionCardStyle(accentColor: AppSectionAccent.memo)
@@ -899,7 +1098,7 @@ private struct GiriThoughtNotePage: View {
             if let note { NavigationStack { GiriThoughtEditor(note: note) } }
         }
         .giriDeleteAlert(note.map(thoughtDeleteTitle) ?? "削除しますか？", isPresented: $deleting,
-                         message: "「\(note.map(thoughtTitle) ?? "")」を削除します。") {
+                         message: "「\(note.map(thoughtTitle) ?? "")」を削除します。" + (note.map(giriPromptRecordsDeleteNote) ?? "")) {
             store.run {
                 try store.deleteNote(noteID)
                 playLiveStairDeleteFeedback()
@@ -973,7 +1172,8 @@ private struct GiriThoughtCard: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if note.kind == .prompts {
-                        Text(note.used ? "使用済み" : "未使用").font(.subheadline).foregroundStyle(.secondary)
+                        // 0.37：優先・完成状態・使用（回数・予定）・提供・タグ。
+                        GiriPromptStatusLine(note: note)
                         if let event { Text(event.title).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     } else if note.kind == .free {
                         if !note.body.isEmpty { Text(note.body).font(.subheadline).foregroundStyle(.secondary).lineLimit(3) }
@@ -1071,16 +1271,20 @@ private struct GiriThoughtNoteRows: View {
     private var order: GiriAnswerOrder { GiriAnswerOrder(rawValue: answerOrder) ?? .added }
     var body: some View {
         if part != .answers { promptRows }
-        if note.kind == .answers {
+        // 0.37：自分のお題（prompts）も、想定回答と他の人の回答を入れられる。
+        if note.kind != .free {
             let own = note.ownAnswerRecords
             let others = note.otherAnswerRecords
             switch part {
             case .prompt:
                 // 0.18：「このお題に参加」はお題の登録・編集で決める（この画面には出さない）。
-                EmptyView()
+                // 0.37：自分のお題は、お題の下に補足のメモを出す。
+                if note.kind == .prompts && !note.body.isEmpty {
+                    Text(note.body).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                }
             case .answers:
                 Picker("回答", selection: modeBinding) {
-                    ForEach(GiriAnswerMode.allCases) { Text($0.title).tag($0) }
+                    ForEach(GiriAnswerMode.allCases) { Text($0 == .own && note.kind == .prompts ? "想定回答" : $0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
@@ -1104,6 +1308,8 @@ private struct GiriThoughtNoteRows: View {
                     Text(note.memo).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if !note.usesAnswerRecords && !note.body.isEmpty && !note.answers.isEmpty {
+                    Text(note.body).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                } else if note.kind == .prompts && !note.body.isEmpty {
                     Text(note.body).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
@@ -1136,7 +1342,7 @@ private struct GiriThoughtNoteRows: View {
     @ViewBuilder private func ownList(_ own: [AnswerRecord]) -> some View {
         if !own.isEmpty {
             HStack(spacing: 8) {
-                Text(isLong ? "回答案（出す回答に印）" : "自分の回答").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(note.kind == .prompts ? "想定回答" : isLong ? "回答案（出す回答に印）" : "自分の回答").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 if own.count > 1 {
                     // 並びはアイコンのプルダウンで選ぶ。
@@ -1711,8 +1917,8 @@ struct GiriThoughtEditor: View {
     }
 
     /// 長考の回答を考える時だけ、お題の種類（通常・画像・穴埋め）を選ぶ。
-    /// 0.16：どの形式でもお題の種類（通常・画像・穴埋め）を選ぶ。
-    private var choosesPromptStyle: Bool { draft.kind == .answers }
+    /// 0.16：どの形式でもお題の種類（通常・画像・穴埋め）を選ぶ。0.37：自分のお題でも選ぶ（セリフ・なりきりを足した）。
+    private var choosesPromptStyle: Bool { draft.kind != .free }
     private var promptStyle: GiriPromptStyle { choosesPromptStyle ? draft.effectivePromptStyle : (draft.imageDataBase64.isEmpty ? .plain : .image) }
     private var promptPlaceholder: String {
         if draft.kind == .free { return "タイトル（任意）" }
@@ -1721,6 +1927,8 @@ struct GiriThoughtEditor: View {
         case .plain: return "お題"
         case .image: return "お題の文（任意）"
         case .fill: return "お題（〇〇の部分を回答で埋めます）"
+        case .line: return "お題（セリフを考える場面）"
+        case .roleplay: return "お題（なりきる人・もの）"
         }
     }
 
