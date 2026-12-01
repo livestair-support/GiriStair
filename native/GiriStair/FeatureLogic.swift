@@ -618,9 +618,14 @@ struct GiriTournamentSummary: Equatable {
     var furthest: [StageKind: Int] = [:]
 }
 
+/// 戦績のまとめに入る大会（自分がプレイヤーとして出て、終わった大会）。
+func giriIsSummaryTournament(_ event: GiriEvent, now: Date = Date()) -> Bool {
+    event.meetingType == .tournament && event.isSelfPlayer && event.isCountableParticipation(now: now)
+}
+
 func giriTournamentSummary(_ events: [GiriEvent], now: Date = Date()) -> GiriTournamentSummary {
     var value = GiriTournamentSummary()
-    for event in events where event.meetingType == .tournament && event.isSelfPlayer && event.isCountableParticipation(now: now) {
+    for event in events where giriIsSummaryTournament(event, now: now) {
         let team = event.tournamentFormat != .individual
         value.completed += 1
         if team { value.teamCount += 1 } else { value.individualCount += 1 }
@@ -639,6 +644,30 @@ func giriTournamentSummary(_ events: [GiriEvent], now: Date = Date()) -> GiriTou
         if let kind = event.furthestStageKind { value.furthest[kind, default: 0] += 1 }
     }
     return value
+}
+
+/// 戦績のまとめの数値の種類。数値を押した時に、その数に入った大会を開くために使う。
+enum GiriSummaryMetric: Hashable {
+    case completed, champions, runnersUp, thirds, bestFours, finalists, otherPlaced
+    case qualifierPassed, qualifierKnown
+    case furthest(StageKind)
+}
+
+/// 戦績のまとめの1つの数値に入った大会。数え方は giriTournamentSummary と同じ（件数が一致する）。
+func giriTournamentSummaryEvents(_ events: [GiriEvent], metric: GiriSummaryMetric, now: Date = Date()) -> [GiriEvent] {
+    let counted = events.filter { giriIsSummaryTournament($0, now: now) }
+    switch metric {
+    case .completed: return counted
+    case .champions: return counted.filter { $0.effectivePlacement == 1 }
+    case .runnersUp: return counted.filter { $0.effectivePlacement == 2 }
+    case .thirds: return counted.filter { $0.isThirdPlace }
+    case .bestFours: return counted.filter { $0.isBest(4) }
+    case .finalists: return counted.filter { $0.reachedFinal }
+    case .otherPlaced: return counted.filter { giriIsOtherPlacement($0) }
+    case .qualifierPassed: return counted.filter { $0.qualifierPassed == true }
+    case .qualifierKnown: return counted.filter { $0.qualifierPassed != nil }
+    case .furthest(let kind): return counted.filter { $0.furthestStageKind == kind }
+    }
 }
 
 /// 率の行（例：横並び5人 3/5）。

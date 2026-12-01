@@ -855,6 +855,18 @@ struct DomainRegression {
             try check(summary.completed == 4 && summary.champions == 1 && summary.teamChampions == 1 && summary.individualChampions == 0 && summary.finalists == 2, "the summary counts finished tournaments, finalists and the team split")
             try check(summary.qualifierKnown == 4 && summary.qualifierPassed == 3 && giriRateText(summary.qualifierPassed, summary.qualifierKnown) == "75%" && giriRateText(0, 0) == "—", "qualifier pass rate uses tournaments whose first stage is known")
             try check(summary.furthest[.final] == 2 && summary.furthest[.quarterfinal] == 1 && summary.furthest[.qualifier] == 1, "furthest stage compares tournaments with different structures by depth")
+            // まとめの数値から開く大会の一覧は、数値と同じ件数になる。
+            let summarySource = [sixth, quarter, qualifierOut, teamWin, upcoming]
+            func summaryEvents(_ metric: GiriSummaryMetric) -> [GiriEvent] { giriTournamentSummaryEvents(summarySource, metric: metric, now: summaryNow) }
+            try check(summaryEvents(.completed).count == summary.completed && summaryEvents(.champions).count == summary.champions &&
+                      summaryEvents(.runnersUp).count == summary.runnersUp && summaryEvents(.thirds).count == summary.thirds &&
+                      summaryEvents(.bestFours).count == summary.bestFours && summaryEvents(.finalists).count == summary.finalists &&
+                      summaryEvents(.qualifierPassed).count == summary.qualifierPassed && summaryEvents(.qualifierKnown).count == summary.qualifierKnown,
+                      "summary drill-down lists match the summary counts")
+            try check(StageKind.allCases.allSatisfy { summaryEvents(.furthest($0)).count == (summary.furthest[$0] ?? 0) } &&
+                      summaryEvents(.champions).map(\.id) == [teamWin.id] && !summaryEvents(.completed).contains { $0.id == upcoming.id } &&
+                      summaryEvents(.otherPlaced).count == summarySource.filter { giriIsSummaryTournament($0, now: summaryNow) && giriIsOtherPlacement($0) }.count,
+                      "drill-down lists contain the counted tournaments and never unfinished ones")
             let lineups = giriStagePassRates([sixth, quarter, qualifierOut], now: summaryNow) { $1.lineup }
             try check(lineups.first { $0.label == "横並び5人" }.map { $0.passed == 2 && $0.total == 3 } == true && lineups.first { $0.label == "タイマン" }.map { $0.passed == 1 && $0.total == 2 } == true, "stage pass rates group by lineup")
             let judgings = giriStagePassRates([sixth], now: summaryNow) { $1.judging }
