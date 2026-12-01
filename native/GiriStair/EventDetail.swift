@@ -747,7 +747,12 @@ struct GiriEventDetail: View {
     }
 
     private func roundResult(_ event: GiriEvent, round: EventRound) -> String {
-        guard let stage = event.tournamentResult?.stages.first(where: { $0.roundId == round.id && $0.hasRecord }) else { return "未入力" }
+        guard let stage = event.tournamentResult?.stages.first(where: { $0.roundId == round.id && $0.hasRecord }) else {
+            // 0.37：お題/回答で入れた提出回答の結果があれば、それを出す（回答が1つなら順位も）。
+            let answers = giriRoundOwnAnswerResults(in: store.notes, eventID: event.id, roundID: round.id)
+            if answers.count == 1, let placement = answers[0].placement { return "\(placement)位（回答の結果）" }
+            return answers.isEmpty ? "未入力" : "回答の結果あり"
+        }
         var values: [String] = []
         if stage.outcome != .unrecorded { values.append(stage.outcome.title) }
         if let placement = stage.placement { values.append("\(placement)位") }
@@ -784,7 +789,9 @@ struct GiriEventDetail: View {
                 let key = "round:" + round.id
                 guard !event.promptedResultKeys.contains(key) else { return false }
                 if event.meetingType == .casual { return !event.hasCycleResult }
+                // 0.37：お題/回答で提出した回答の結果を入れた回は、入力済みとして案内しない。
                 return !event.hasRecordedResult(for: round)
+                    && giriRoundOwnAnswerResults(in: store.notes, eventID: event.id, roundID: round.id).isEmpty
             }.sorted { ($0.votingEnd ?? .distantPast) > ($1.votingEnd ?? .distantPast) }
             guard let round = finished.first else { return }
             do {
