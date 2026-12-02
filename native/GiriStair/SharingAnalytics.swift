@@ -270,3 +270,59 @@ func giriAnswerActivity(_ notes: [ThoughtNote], events: [GiriEvent], period: Gir
     }
     return value
 }
+
+// MARK: - 0.40 集計の条件（主催者・サイト・個人／チーム）と前の期間との差（docs/architecture/06_analytics.md §7）
+
+extension GiriAnalyticsPeriod {
+    /// 比べる前の期間：年だけ → 前年、年と月 → 前月（1月は前年の12月）。全期間・月だけの時は比べない。
+    var previous: GiriAnalyticsPeriod? {
+        guard year != 0 else { return nil }
+        if month == 0 { return GiriAnalyticsPeriod(year: year - 1, month: 0) }
+        return month == 1 ? GiriAnalyticsPeriod(year: year - 1, month: 12) : GiriAnalyticsPeriod(year: year, month: month - 1)
+    }
+    /// 「前年」「前月」。
+    var previousLabel: String { month == 0 ? "前年" : "前月" }
+}
+
+/// 差の表示（「+3」「−2」「±0」）。
+func giriDeltaText(_ current: Int, _ previous: Int) -> String {
+    let delta = current - previous
+    if delta > 0 { return "+\(delta)" }
+    if delta < 0 { return "−\(-delta)" }
+    return "±0"
+}
+
+/// 集計の条件（主催者・サイト・個人／チーム）。空は絞らない。
+struct GiriAnalyticsConditions: Equatable {
+    /// 主催者の名前（共催を含む）。
+    var organizer = ""
+    /// 通常サイトの ID。
+    var siteID = ""
+    /// "individual"・"team"（大会の参加形式）。空はすべて。
+    var entry = ""
+    var isEmpty: Bool { organizer.isEmpty && siteID.isEmpty && entry.isEmpty }
+    func matches(_ event: GiriEvent) -> Bool {
+        if !organizer.isEmpty {
+            let key = playerSearchKey(organizer)
+            guard playerSearchKey(event.organizer) == key || event.coOrganizers.contains(where: { playerSearchKey($0) == key }) else { return false }
+        }
+        if !siteID.isEmpty && event.onlineSiteId != siteID { return false }
+        if entry == "individual" && event.tournamentFormat != .individual { return false }
+        if entry == "team" && event.tournamentFormat == .individual { return false }
+        return true
+    }
+}
+
+/// 主催者の候補（参加回数の多い順。共催を含む）。
+func giriAnalyticsOrganizers(_ events: [GiriEvent]) -> [String] {
+    var counts: [String: (name: String, count: Int)] = [:]
+    for event in events {
+        for name in [event.organizer] + event.coOrganizers {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = playerSearchKey(trimmed)
+            guard !key.isEmpty else { continue }
+            counts[key] = (counts[key]?.name ?? trimmed, (counts[key]?.count ?? 0) + 1)
+        }
+    }
+    return counts.values.sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }.map(\.name)
+}

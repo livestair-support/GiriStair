@@ -42,15 +42,20 @@ struct GiriStatisticsView: View {
     @State private var didInitializeFormat = false
     @State private var meeting = "all"
     @State private var page: GiriStatisticsPage = .participation
-    /// 年・月・会の種類で絞った、全形式の参加記録。
-    private var allRecords: [GiriEvent] {
+    /// 0.40：主催者・サイト・個人／チームの条件。
+    @State private var conditions = GiriAnalyticsConditions()
+    /// 年・月・会の種類・条件で絞った、全形式の参加記録。
+    private var allRecords: [GiriEvent] { meetingRecords(in: GiriAnalyticsPeriod(year: year, month: month)) }
+    /// 期間を指定した参加記録（前の期間との差にも使う）。
+    private func meetingRecords(in period: GiriAnalyticsPeriod) -> [GiriEvent] {
         // 会の中の大会は、元の会と合わせて会として1回にする（戦績はそれぞれの大会で数える）。
         giriMeetingRecords(store.events.filter { event in
             guard event.isCountableParticipation() else { return false }
             if meeting != "all" && event.meetingFilterKey != meeting { return false }
+            if !conditions.matches(event) { return false }
             let date = giriAnalyticsDate(event)
-            if year != 0 && date.map({ Calendar.current.component(.year, from: $0) }) != year { return false }
-            if month != 0 && date.map({ Calendar.current.component(.month, from: $0) }) != month { return false }
+            if period.year != 0 && date.map({ Calendar.current.component(.year, from: $0) }) != period.year { return false }
+            if period.month != 0 && date.map({ Calendar.current.component(.month, from: $0) }) != period.month { return false }
             return true
         })
     }
@@ -92,7 +97,45 @@ struct GiriStatisticsView: View {
             Picker("年", selection: $year) { Text("全期間").tag(0); ForEach(years, id: \.self) { Text("\($0)年").tag($0) } }.pickerStyle(.menu).tint(.primary)
             Picker("月", selection: $month) { Text("すべて").tag(0); ForEach(1...12, id: \.self) { Text("\($0)月").tag($0) } }.pickerStyle(.menu).tint(.primary)
             Picker("会の種類", selection: $meeting) { Text("すべて").tag("all"); Text("通常").tag("casual"); Text("大会").tag("tournament"); Text("企画").tag("project"); Text("組手").tag("kumite"); Text("ライブ").tag("show") }.pickerStyle(.menu).tint(.primary)
+            if page != .prompts { conditionRows }
         }.appSectionCardStyle(accentColor: accent)
+    }
+
+    /// 0.40：主催者・サイト・個人／チームの条件（記録のある時だけ出す）。
+    @ViewBuilder private var conditionRows: some View {
+        let countable = store.events.filter { $0.isCountableParticipation() && $0.eventFormat == selectedFormat }
+        let organizers = giriAnalyticsOrganizers(countable)
+        let sites = store.onlineSites.filter { site in countable.contains { $0.onlineSiteId == site.id } }
+        if !organizers.isEmpty {
+            Picker("主催", selection: $conditions.organizer) {
+                Text("すべて").tag("")
+                ForEach(organizers, id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.menu).tint(.primary)
+        }
+        if !sites.isEmpty {
+            Picker("サイト", selection: $conditions.siteID) {
+                Text("すべて").tag("")
+                ForEach(sites) { Text($0.name).tag($0.id) }
+            }.pickerStyle(.menu).tint(.primary)
+        }
+        if countable.contains(where: { $0.meetingType == .tournament }) {
+            Picker("個人・チーム", selection: $conditions.entry) {
+                Text("すべて").tag("")
+                Text("個人").tag("individual")
+                Text("チーム").tag("team")
+            }.pickerStyle(.menu).tint(.primary)
+        }
+        if !conditions.isEmpty {
+            Button("条件を外す") { conditions = GiriAnalyticsConditions() }.tint(accentActionColor)
+        }
+    }
+
+    /// 0.40：前の期間（前年・前月）との差の行。比べる期間がない時は出さない。
+    @ViewBuilder private func previousRow(_ title: String, current: Int, previous: Int?, unit: String) -> some View {
+        if let previous, let period = GiriAnalyticsPeriod(year: year, month: month).previous {
+            LabeledContent(period.previousLabel + "の" + title, value: "\(previous)" + unit + "（" + giriDeltaText(current, previous) + "）")
+                .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: 0.39 作題・提供・回答（docs/architecture/06_analytics.md §5-5・§5-6）
@@ -102,6 +145,19 @@ struct GiriStatisticsView: View {
         let prompts = giriPromptActivity(store.notes, events: store.events, period: period)
         let answers = giriAnswerActivity(store.notes, events: store.events, period: period, format: selectedFormat)
         promptMakingSection(prompts)
+        // 0.40：前年・前月との差（作ったお題・延べ使用回数・提出）。
+        if let previous = period.previous {
+            let before = giriPromptActivity(store.notes, events: store.events, period: previous)
+            let beforeAnswers = giriAnswerActivity(store.notes, events: store.events, period: previous, format: selectedFormat)
+            Section {
+                AppCardSectionTitle(title: period.previousLabel + "との差", systemImage: "arrow.left.arrow.right",
+                                    accentColor: AppSectionAccent.venue)
+                    .listRowSeparator(.hidden)
+                previousRow("作ったお題", current: prompts.created.count, previous: before.created.count, unit: "件")
+                previousRow("延べ使用回数", current: prompts.uses.count, previous: before.uses.count, unit: "回")
+                previousRow("提出（" + selectedFormat.title + "）", current: answers.submitted.count, previous: beforeAnswers.submitted.count, unit: "件")
+            }.appSectionCardStyle(accentColor: AppSectionAccent.venue)
+        }
         promptUseSection(prompts, period: period)
         provisionSection(prompts)
         if !prompts.styles.isEmpty || !prompts.tags.isEmpty { promptKindSection(prompts) }
@@ -204,6 +260,10 @@ struct GiriStatisticsView: View {
         Section {
             AppCardSectionTitle(title: "参加回数", systemImage: "chart.bar", accentColor: AppSectionAccent.ticket).listRowSeparator(.hidden)
             LabeledContent(selectedFormat.title, value: "\(records.count)回")
+            // 0.40：前年・前月との差（同じ形式・会の種類・条件）。
+            let previousPeriod = GiriAnalyticsPeriod(year: year, month: month).previous
+            previousRow(selectedFormat.title, current: records.count,
+                        previous: previousPeriod.map { meetingRecords(in: $0).filter { $0.eventFormat == selectedFormat }.count }, unit: "回")
             if meeting == "all" {
                 LabeledContent("通常", value: "\(records.filter { $0.meetingFilterKey == "casual" }.count)回")
                 LabeledContent("大会", value: "\(records.filter { $0.meetingFilterKey == "tournament" }.count)回")

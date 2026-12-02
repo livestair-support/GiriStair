@@ -2405,6 +2405,26 @@ struct DomainRegression {
             try check(giriStageScoreSummary(event: event, stage: netStage, notes: notes)?.neededTotal == nil, "an average does not promise the points still needed")
         }
 
+        // 0.40 集計の条件（主催者・サイト・個人／チーム）と前の期間との差。
+        do {
+            try check(GiriAnalyticsPeriod(year: 2026, month: 0).previous == GiriAnalyticsPeriod(year: 2025, month: 0)
+                      && GiriAnalyticsPeriod(year: 2026, month: 1).previous == GiriAnalyticsPeriod(year: 2025, month: 12)
+                      && GiriAnalyticsPeriod(year: 2026, month: 7).previous == GiriAnalyticsPeriod(year: 2026, month: 6)
+                      && GiriAnalyticsPeriod().previous == nil && GiriAnalyticsPeriod(year: 0, month: 5).previous == nil, "the previous period is the year or month before")
+            try check(GiriAnalyticsPeriod(year: 2026, month: 0).previousLabel == "前年" && GiriAnalyticsPeriod(year: 2026, month: 3).previousLabel == "前月", "previous period labels")
+            try check(giriDeltaText(5, 3) == "+2" && giriDeltaText(3, 5) == "−2" && giriDeltaText(4, 4) == "±0", "differences are signed")
+            var hosted = GiriEvent(title: "架空の会A"); hosted.organizer = "主催の人"; hosted.coOrganizers = ["共催の人"]
+            var site = GiriEvent(title: "架空のサイトの回"); site.onlineSiteId = "conditions-site"; site.organizer = "主催の人"
+            var team = GiriEvent(title: "架空のチーム杯"); team.meetingType = .tournament; team.tournamentFormat = .team; team.organizer = "別の主催"
+            let events = [hosted, site, team]
+            try check(events.filter(GiriAnalyticsConditions(organizer: "共催の人").matches).map(\.title) == ["架空の会A"]
+                      && events.filter(GiriAnalyticsConditions(organizer: "主催の人").matches).count == 2, "the organizer condition includes co-organizers")
+            try check(events.filter(GiriAnalyticsConditions(siteID: "conditions-site").matches).map(\.title) == ["架空のサイトの回"]
+                      && events.filter(GiriAnalyticsConditions(entry: "team").matches).map(\.title) == ["架空のチーム杯"]
+                      && events.filter(GiriAnalyticsConditions(entry: "individual").matches).count == 2 && GiriAnalyticsConditions().isEmpty, "site and team conditions")
+            try check(giriAnalyticsOrganizers(events) == ["主催の人", "共催の人", "別の主催"], "organizers are offered by how often they appear")
+        }
+
         // 0.26 OCR names with @/bracket notes and 一/ー, merging two records of the same player.
         do {
             try check(giriCleanParticipantText("しゅにく@大喜利垢").name == "しゅにく" && giriCleanParticipantText("しゅにく ＠告知").name == "しゅにく"
