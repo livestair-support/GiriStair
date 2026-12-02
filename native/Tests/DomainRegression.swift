@@ -1236,7 +1236,10 @@ struct DomainRegression {
             let marked = giriMarkingAlreadyAdded(draft.participants, existing: ["まつぼっくり"])
             try check(marked.first { $0.name == "まつぼっくり" }.map { $0.alreadyAdded && !$0.included } == true && giriSelectedParticipantNames(marked) == ["たまごサンドイッチ", "新しい人"], "people already in the list are not added twice")
             try check(giriJudgingCategory("挙手（1人1票）") == "印象審査" && giriJudgingCategory("超加点審査") == "超加点審査" && giriJudgingCategory("加点審査") == "加点審査", "judging categories")
-            try check(giriJudgingCategory("審査員の採点") == "その他" && giriJudgingCategory("").isEmpty && giriJudgingChoices == ["印象審査", "拍手審査", "加点審査", "超加点審査", "その他"], "uncategorised judging is other")
+            try check(giriJudgingCategory("審査員の採点") == "その他" && giriJudgingCategory("").isEmpty && giriJudgingChoices == ["印象審査", "拍手審査", "加点審査", "超加点審査", "ネット投票", "勝敗のみ", "その他"], "uncategorised judging is other")
+            // 0.40：ネット投票・勝敗のみは選択肢の時だけ分け、文章の中の言い回しは今までどおり分類する。
+            try check(giriJudgingCategory("ネット投票") == "ネット投票" && giriJudgingCategory("勝敗のみ") == "勝敗のみ"
+                      && giriJudgingCategory("勝敗は挙手で決める") == "印象審査", "net votes and win-only judging are their own categories")
             try check(giriJudgingCategory("拍手") == "拍手審査" && giriJudgingCategory("印象（投票）") == "印象審査", "applause judging is separate from voted impressions")
         }
 
@@ -2214,6 +2217,71 @@ struct DomainRegression {
             try check(read.filter { $0.section == .interested }.map(\.name) == ["ジャストワン", "良さげ"] && Set(read.map(\.id)).count == read.count,
                       "they are not listed again as interested and IDs stay unique")
             try check(giriListedParticipantCount(page.map(\.text)) == 10 && read.filter(\.included).count == 6, "the page count can be compared with the selected people")
+        }
+
+        // 0.40 得点の計算の手順（今の競い方はプリセット）と審査の分け方（配点のメモ・お題ごとの投票）。
+        do {
+            func near(_ value: Double?, _ expected: Double) -> Bool { value.map { abs($0 - expected) < 0.000001 } ?? false }
+            func answer(_ points: Double, _ voters: Int) -> AnswerRecord { AnswerRecord(text: "案", isSubmitted: true, points: points, voterCount: voters) }
+            // 1人あたりの点：お題1 = 1.0・2.0、お題2 = 0.5、お題3 = 3.0・0.2。
+            let prompts = [[answer(10, 10), answer(20, 10)], [answer(5, 10)], [answer(30, 10), answer(2, 10)]]
+            try check(GiriScoring(.total).preset == .total && GiriScoring(.bestPerPrompt).preset == .bestPerPrompt, "the current scorings are presets of the steps")
+            try check(near(giriScore(prompts, scoring: GiriScoring(.total)).total, 6.7) && near(giriScore(prompts, scoring: GiriScoring(.bestPerPrompt)).total, 5.5)
+                      && giriScore(prompts, scoring: GiriScoring(.total)).scoredPrompts == 3, "presets give the same totals as before")
+            var topThree = GiriScoring(); topThree.select = GiriScoreSelect.top.rawValue; topThree.selectCount = 3
+            var meanAll = GiriScoring(); meanAll.combine = GiriScoreCombine.mean.rawValue
+            var bestMean = GiriScoring(.bestPerPrompt); bestMean.combine = GiriScoreCombine.mean.rawValue
+            var dropLowest = GiriScoring(.bestPerPrompt); dropLowest.select = GiriScoreSelect.dropLowest.rawValue; dropLowest.selectCount = 1
+            var withBonus = GiriScoring(.bestPerPrompt); withBonus.bonus = 0.5
+            try check(near(giriScore(prompts, scoring: topThree).total, 6.0) && near(giriScore(prompts, scoring: meanAll).total, 1.34)
+                      && near(giriScore(prompts, scoring: bestMean).total, 5.5 / 3) && near(giriScore(prompts, scoring: dropLowest).total, 5.0)
+                      && near(giriScore(prompts, scoring: withBonus).total, 6.0), "the order of steps makes different rules")
+            var weighted = GiriScoring(); weighted.combine = GiriScoreCombine.weightedMean.rawValue
+            let uneven = [[answer(10, 10)], [answer(4, 2)]]
+            try check(near(giriScore(uneven, scoring: weighted).total, 14.0 / 12.0) && near(giriScore(uneven, scoring: meanAll).total, 1.5), "a weighted mean uses the voter counts")
+            var rates = GiriScoring(); rates.value = GiriScoreValue.voteRate.rawValue; rates.combine = GiriScoreCombine.mean.rawValue
+            try check(near(giriScore(uneven, scoring: rates).total, 150) && giriScore([[AnswerRecord(text: "点なし", isSubmitted: true)]], scoring: GiriScoring()).total == nil,
+                      "vote rates can be averaged and prompts without values count nothing")
+            try check(topThree.text == "1人あたりの点・上位3つの合計" && !meanAll.addsUp && topThree.addsUp, "steps are described in order")
+
+            // 保存：空の手順・空のメモは書かず、詳しい手順は往復で同じ。
+            let plainKeys = Set((try JSONSerialization.jsonObject(with: JSONEncoder().encode(GiriScoring())) as? [String: Any] ?? [:]).keys)
+            let decodedBonus = try JSONDecoder().decode(GiriScoring.self, from: JSONEncoder().encode(withBonus))
+            try check(plainKeys.isEmpty && decodedBonus == withBonus, "scoring steps write only what differs")
+            var plainStage = ResultStage(); plainStage.name = "予選"
+            let plainStageKeys = Set((try JSONSerialization.jsonObject(with: JSONEncoder().encode(plainStage)) as? [String: Any] ?? [:]).keys)
+            try check(!plainStageKeys.contains("judgingNote") && !plainStageKeys.contains("scoringSteps"), "a stage without the new values keeps its keys")
+            var noted = plainStage; noted.judgingNote = "3票振り分け"; noted.scoringSteps = topThree
+            try check(try JSONDecoder().decode(ResultStage.self, from: JSONEncoder().encode(noted)) == noted, "judging notes and scoring steps round-trip")
+            var bestStage = plainStage; bestStage.scoring = .bestPerPrompt
+            try check(bestStage.effectiveScoring == GiriScoring(.bestPerPrompt) && noted.effectiveScoring == topThree, "a stage uses its steps or its current scoring")
+
+            // ルールの段階から、配点・お題ごとの投票・手順を写す（入れていない欄だけ）。
+            var ruleStage = GiriRuleStage(name: "予選"); ruleStage.judgingNote = "3票振り分け"; ruleStage.votesPerPrompt = true; ruleStage.scoringSteps = topThree
+            let filled = giriFillingStage(plainStage, from: ruleStage)
+            try check(filled.judgingNote == "3票振り分け" && filled.votesPerPrompt && filled.scoringSteps == topThree, "a rule stage fills the judging note, unit and steps")
+            var chosen = plainStage; chosen.scoring = .total; chosen.judgingNote = "自分で入れた"
+            let kept = giriFillingStage(chosen, from: ruleStage)
+            try check(kept.judgingNote == "自分で入れた" && kept.scoringSteps == nil && kept.scoring == .total, "values already entered are not replaced")
+            var bestRuleStage = ruleStage; bestRuleStage.scoringSteps = GiriScoring(.bestPerPrompt)
+            try check(giriRuleStageResults(GiriRule(kind: .online, scope: .tournament, stages: [bestRuleStage])).first.map { $0.scoring == .bestPerPrompt && $0.scoringSteps == nil } == true,
+                      "a preset from the rule is saved as the current scoring")
+            let roundTripRuleStage = try JSONDecoder().decode(GiriRuleStage.self, from: JSONEncoder().encode(ruleStage))
+            let plainRuleKeys = Set((try JSONSerialization.jsonObject(with: JSONEncoder().encode(GiriRuleStage(name: "決勝"))) as? [String: Any] ?? [:]).keys)
+            try check(roundTripRuleStage == ruleStage && !plainRuleKeys.contains("votesPerPrompt"), "rule stage judging and steps round-trip and stay out of plain stages")
+
+            // ネットの段階の集計は手順で出す。平均の手順は通過ラインまでの残りを出さない。
+            var event = GiriEvent(id: "scoring-event", title: "架空のネット大会"); event.eventFormat = .onlineShort; event.meetingType = .tournament
+            event.rounds = ["p1", "p2", "p3"].map { id -> EventRound in var round = EventRound(); round.id = id; round.name = "予選"; round.stageId = "s"; return round }
+            let notes = [("p1", [answer(10, 10), answer(20, 10)]), ("p2", [answer(5, 10)])].map { item -> ThoughtNote in
+                var note = ThoughtNote(id: "scoring-" + item.0, title: "お題", kind: .answers); note.eventId = event.id; note.roundId = item.0; note.answerRecords = item.1
+                return note
+            }
+            var netStage = ResultStage(); netStage.name = "予選"; netStage.stageId = "s"; netStage.borderScore = 4; netStage.scoringSteps = topThree
+            let summary = giriStageScoreSummary(event: event, stage: netStage, notes: notes)
+            try check(near(summary?.total, 3.5) && summary?.scoredPrompts == 2 && summary?.remainingPrompts == 1 && near(summary?.neededTotal, 0.5), "a net stage total follows its steps")
+            netStage.scoringSteps = meanAll
+            try check(giriStageScoreSummary(event: event, stage: netStage, notes: notes)?.neededTotal == nil, "an average does not promise the points still needed")
         }
 
         // 0.26 OCR names with @/bracket notes and 一/ー, merging two records of the same player.
@@ -3423,6 +3491,7 @@ struct DomainRegression {
             var otherScore = StageOtherScore(); otherScore.name = oldName
             var lap = StageLap(); lap.opponents = [oldName]; lap.others = [otherScore]
             var stage = ResultStage(); stage.opponents = [oldName]; stage.advancedWith = [oldName]; stage.members = [oldName]; stage.absentMembers = [oldName]; stage.laps = [lap]
+            stage.scoringSteps = GiriScoring()
             var result = TournamentResult(); result.members = [oldName]; result.stages = [stage]
             event.tournamentResult = result
             var bout = KumiteBout(); bout.mains = [oldName]; bout.opponents = [oldName]; event.kumiteBouts = [bout]
@@ -3527,6 +3596,8 @@ struct DomainRegression {
                 "GiriTeam.name", "TournamentStanding.teamName", "TournamentStanding.memo", "KumiteBout.outcome", "KumiteBout.memo",
                 "GiriBoardBlock.name", "GiriSideResult.kind", "GiriSideResult.title", "GiriSideResult.result", "GiriSideResult.memo",
                 "ResultStage.ruleStageID", "GiriStageBoard.origin", "GiriBoardBlock.roundID",
+                "ResultStage.judgingNote", "GiriRuleStage.judgingNote",
+                "GiriScoring.value", "GiriScoring.perPrompt", "GiriScoring.select", "GiriScoring.combine",
                 "GiriBoardEntry.id", "GiriBoardEntry.result", "GiriBoardEntry.advanceReason", "GiriBoardEntry.memo",
                 "GiriAdvanceClause.id", "GiriAdvanceClause.scope", "GiriAdvanceClause.pick", "GiriAdvanceClause.fraction",
                 "GiriAdvanceClause.rounding", "GiriAdvanceClause.destination", "GiriAdvanceClause.tieBreak",

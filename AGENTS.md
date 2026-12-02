@@ -409,6 +409,12 @@ GiriStairのiPhone版は **Swift / SwiftUI**、Android版は既存のFlutter実�
 - 結果入力は、まだ何も入れていない大会で「分かっていることから入れる」（最終結果だけ・自分の結果・組み合わせ・全体）を上に出す。最終結果だけを選ぶと最終結果を上に出し、ほかは最初の段階・回か組み合わせを開く。どれから入れても同じ大会の記録になる。
 - 新しいロジックは `TournamentRecords.swift`（データの検査のコンパイル一覧に入れる）。
 
+## 得点の計算の手順・審査の分け方（docs/architecture/04_competition_rules.md §6-2・§6-3・§11）
+
+- ネットの大会の段階の合計は `giriStageScoreSummary` → `giriScore`（`Scoring.swift`、データの検査のコンパイル一覧に入れる）。手順（`GiriScoring`）は、回答の値（1人あたりの点・得点・得票率）→ お題ごと（回答ごと・最高・合計）→ 数えるもの（全部・上位○つ・下位○つを除く）→ まとめ方（合計・平均・投票人数で重み付けした平均）→ 加算。
+- 今の競い方「回答の点の合計」「お題ごとに高い方の合計」はプリセット（`GiriScoring(.total)`・`(.bestPerPrompt)`）で、保存は今の `ResultStage.scoring` のまま。「詳しく決める」を選んだ時だけ `scoringSteps` を書く。ルールの段階の手順も、プリセットなら結果の段階には `scoring` で写す。平均の手順は通過ラインまでの残りを出さない。
+- 審査は、方式＝今の `judging`（選択肢に「ネット投票」「勝敗のみ」を足した。集計では選択肢の文字の時だけ分ける）、単位＝`votesPerPrompt`（ルールの段階にも）、配点のメモ＝`judgingNote`。ルールの段階から結果の段階へ、入れていない欄だけ写す（お題ごとの投票は点をまだ入れていない時だけ）。
+
 ## 監視用の回を保存しない（docs/architecture/04_competition_rules.md §8-1）
 
 - 通常サイトの日程から作った、まだ何もしていない回（`giriIsMonitoringCycle`：参加・見送り・興味あり・キャンセル・結果・日程の手直し・大会の結果がない回）は、`ensureCurrentSiteCycles` で作った時は監視用の回としてメモリの中だけに置く。ファイル・バックアップ（`exportBackup`）・同期（`accountSnapshot`）には書かない（`storedDocument`）。一覧のカード・通知・お題/回答は今までどおりメモリの中の記録を使う。
