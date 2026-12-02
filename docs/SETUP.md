@@ -73,6 +73,7 @@ GiriStairが候補に出ない場合は「Integrations」→GitHub連携の「Ma
 2. GiriStairのApp Store Connect用プロファイルを再生成し、Codemagicの「Fetch profiles」で取り込みます。既存の配布用証明書を引き続き使えます。 Certificate 欄の緑のチェックを確認し、同じ App ID の旧プロファイルが残っている場合は、新しく取り込んだプロファイルへ切り替えます。
 3. CloudKit Consoleで対象ContainerのDevelopmentスキーマにレコードタイプ **`AccountSnapshot`** を追加します。フィールドは `payload`（Asset）、`revision`・`deletionGeneration`・`deviceName`・`digest`（String）、`updatedAt`（Timestamp）、`deleted`（Int64）です。アプリはユーザーのPrivate Databaseにレコードを作成します。
 4. CloudKit Consoleで「Deploy Schema Changes」を実行し、Productionに反映します。TestFlightはProductionを使います。
+   - 3・4 がまだの時、TestFlight の版で iCloud同期をオンにすると「Cannot create new type AccountSnapshot in production schema」となり、設定の「iCloud同期」の状態に「iCloudに保存できませんでした。CloudKit Console で AccountSnapshot のスキーマが Production に反映されているか確認してください。」と出ます。3・4 を済ませてから、もう一度オンにします（アプリの更新はいりません）。
 5. CodemagicのTestFlightワークフローを開始するときに「iCloud同期を有効にする」をオンにします。同じApple AccountでiCloudを利用しているiPhone・iPadに、このビルドを入れて確認します。
 
 「Fetch profiles」で取り込むプロファイルはiCloudを使うための署名に使います。「iCloud同期を有効にする」は各ビルドに同期の設定を入れる入力欄で、既定値はオフです。

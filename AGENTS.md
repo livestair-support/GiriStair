@@ -435,6 +435,11 @@ GiriStairのiPhone版は **Swift / SwiftUI**、Android版は既存のFlutter実�
 - 組み合わせ表の画像の読み取りで、名前の横の点（「たろう 23pt」「はるか 5+0+4=9票」。単位か式がある時だけ）も組の点に入れる（`giriBoardScoredLine`）。
 - 審査は、方式＝今の `judging`（選択肢に「ネット投票」「勝敗のみ」を足した。集計では選択肢の文字の時だけ分ける）、単位＝`votesPerPrompt`（ルールの段階にも）、配点のメモ＝`judgingNote`。ルールの段階から結果の段階へ、入れていない欄だけ写す（お題ごとの投票は点をまだ入れていない時だけ）。
 
+## iCloud同期の行（LiveStair の AccountSyncControls と同じ）
+
+- 設定の「プロフィールと同期」の「iCloud同期」は、別の画面を開かず、その行のスイッチでオン・オフする（`GiriAccountSyncRow`）。オンにする時の確認（上書きするか）とオフにする時の確認はアラート。状態の行に、している事（接続中・確認中）・できなかった時の理由（ⓘ）・最後の同期の時刻を出す。使えないビルドでは「使えません」（ⓘ に理由）。
+- CloudKit のエラーは LiveStair と同じ言い換え（`AccountSyncError.message(for:)`）。Production にスキーマがない時（`serverRejectedRequest`）は CloudKit Console での反映を案内する（docs/SETUP.md の iCloud同期の初回設定 3・4）。
+
 ## 文書の段階と同期の前の退避（Phase S、docs/architecture/08_migration_risks.md §2-2）
 
 - 文書に `requiredFeatureLevel`（書いた版の段階、今は `giriSupportedFeatureLevel = 1`）を書く。文書の値としては持たず、読む時に生の JSON から確かめる（`giriDocumentFeatureLevel`）。古い版に上書きされると困る項目を足す時は、この値を上げる。

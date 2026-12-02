@@ -37,6 +37,14 @@ final class AccountSyncCoordinator: ObservableObject {
     @Published private(set) var isApplying = false
     @Published private(set) var pendingConflict: AccountSyncConflict?
     @Published private(set) var status: String?
+    /// 最後に同期できた時刻（LiveStair と同じく設定の行に出す）。
+    @Published private(set) var lastSyncedAt: Date?
+
+    /// 設定の行に出す、今していること（LiveStair の progressText と同じ文言）。
+    var progressText: String? {
+        if isCheckingConnection { return "iCloudに接続しています" }
+        return isBusy ? "iCloudの同期データを確認しています" : nil
+    }
 
     let isAvailable: Bool
 
@@ -77,6 +85,7 @@ final class AccountSyncCoordinator: ObservableObject {
         isLoggedIn = isAvailable && storedBaseline != nil
         localVersion = defaults.string(forKey: "\(key)localVersion") ?? ""
         localModified = defaults.object(forKey: "\(key)localModified") as? Date
+        lastSyncedAt = defaults.object(forKey: "\(key)lastSyncedAt") as? Date
     }
 
     func connect(
@@ -281,6 +290,9 @@ final class AccountSyncCoordinator: ObservableObject {
         )
         baseline = value
         defaults.set(try? JSONEncoder().encode(value), forKey: "\(key)baseline")
+        let now = Date()
+        lastSyncedAt = now
+        defaults.set(now, forKey: "\(key)lastSyncedAt")
     }
 
     private func clearSession() {
@@ -499,8 +511,22 @@ private enum AccountSyncError: LocalizedError {
     }
 
     static func message(for error: Error) -> String {
-        guard let cloudError = error as? CKError else { return error.localizedDescription }
+        guard var cloudError = error as? CKError else { return error.localizedDescription }
+        // 1件だけの保存・読み込みの失敗は、その中のエラーで説明する（LiveStair と同じ）。
+        if cloudError.code == .partialFailure,
+           let inner = cloudError.partialErrorsByItemID?.values.first as? CKError {
+            cloudError = inner
+        }
+        let code = "（CloudKit \(cloudError.code.rawValue)）"
         switch cloudError.code {
+        case .serverRejectedRequest, .invalidArguments:
+            // TestFlight・App Store は Production を使うため、スキーマを反映していないと保存できない（docs/SETUP.md）。
+            return "iCloudに保存できませんでした。CloudKit Console で AccountSnapshot のスキーマが Production に反映されているか確認してください。" +
+            code + "\n" + cloudError.localizedDescription
+        case .limitExceeded, .assetFileNotFound, .assetFileModified, .assetNotAvailable:
+            return "同期するデータが大きすぎるか、送る途中で変わったため、iCloudに保存できませんでした。" + code
+        case .zoneBusy, .serverResponseLost:
+            return "iCloudが混み合っています。時間をおいて再試行してください。" + code
         case .missingEntitlement, .badContainer, .badDatabase:
             return "このビルドでiCloudの同期領域に接続できません。アプリの署名とiCloudコンテナの設定を確認してください。"
         case .notAuthenticated, .permissionFailure:
@@ -510,7 +536,7 @@ private enum AccountSyncError: LocalizedError {
         case .quotaExceeded:
             return "iCloudの空き容量が不足しています。空き容量を確認してから再試行してください。"
         default:
-            return error.localizedDescription
+            return cloudError.localizedDescription + code
         }
     }
 }
