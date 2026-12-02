@@ -2548,6 +2548,50 @@ struct DomainRegression {
                       && mergeStore.notes.first?.answerRecords.first?.answerer == "太郎", "records under the old name move to the merged player")
         }
 
+        // 0.40（Phase S）文書の段階：新しい版で保存した文書は表示だけにして、保存・同期・復元・バックアップで上書きしない。同期で取り込む前に退避する。
+        do {
+            let encoded = try GiriJSON.encode(GiriDocument())
+            try check(giriDocumentFeatureLevel(encoded) == giriSupportedFeatureLevel && giriDocumentFeatureLevel(Data("{}".utf8)) == 0,
+                      "documents carry the level of the version that wrote them")
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("GiriFeatureLevel-\(UUID().uuidString)")
+            let newerDirectory = root.appendingPathComponent("newer"), localDirectory = root.appendingPathComponent("local")
+            try FileManager.default.createDirectory(at: newerDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: localDirectory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            var newer = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            newer["requiredFeatureLevel"] = giriSupportedFeatureLevel + 1
+            newer["futureKey"] = ["keep": true]
+            let newerData = try JSONSerialization.data(withJSONObject: newer)
+            try newerData.write(to: newerDirectory.appendingPathComponent("giristair.json"))
+
+            let readOnly = GiriStore(directory: newerDirectory)
+            try check(readOnly.loaded && readOnly.isReadOnly && readOnly.errorMessage == GiriStore.readOnlyMessage, "a newer document opens for viewing only")
+            var refusedSave = false
+            do { try readOnly.saveNote(ThoughtNote(title: "保存しない")) } catch { refusedSave = true }
+            let fileAfterRefusal = try Data(contentsOf: readOnly.fileURL)
+            try check(refusedSave && fileAfterRefusal == newerData && readOnly.notes.isEmpty, "a newer document is never rewritten")
+            let readOnlyBackup = try readOnly.exportBackup()
+            var refusedUpload = false
+            do { _ = try readOnly.accountSnapshot() } catch { refusedUpload = true }
+            try readOnly.ensureCurrentSiteCycles()
+            try readOnly.mergeDuplicateTournamentRounds()
+            try check(readOnlyBackup == newerData && refusedUpload, "a newer document is backed up as is and not uploaded")
+
+            let local = GiriStore(directory: localDirectory)
+            try local.saveNote(ThoughtNote(title: "この端末のメモ"))
+            let beforePull = try Data(contentsOf: local.fileURL)
+            var refusedPull = false, refusedRestore = false
+            do { try local.applyAccountSnapshot(newerData) } catch { refusedPull = true }
+            do { try local.restoreBackup(newerData) } catch { refusedRestore = true }
+            try check(refusedPull && refusedRestore && local.notes.map(\.title) == ["この端末のメモ"], "a newer document is not pulled or restored over local records")
+            var incoming = GiriDocument(); incoming.notes = [ThoughtNote(title: "同期で来たメモ")]
+            try local.applyAccountSnapshot(try GiriJSON.encode(incoming))
+            let savedBeforeSync = try Data(contentsOf: local.beforeSyncBackupURL)
+            try check(local.notes.map(\.title) == ["同期で来たメモ"] && savedBeforeSync == beforePull, "the local file is kept aside before a sync pull replaces it")
+            try local.deleteAllData(notifyAccount: false)
+            try check(!FileManager.default.fileExists(atPath: local.beforeSyncBackupURL.path), "deleting all data also removes the copy kept before a sync")
+        }
+
         // 0.27 multiple tournaments in one meeting, battles in casual meetings, separate regular/tournament rules and rule reading.
         do {
             try check(giriNumberedTournamentTitle(rootTitle: "架空杯1", rootIsTournament: true, groupCount: 2, number: 3) == "架空杯3"

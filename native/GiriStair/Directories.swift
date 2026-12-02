@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import MapKit
 import UIKit
+import Charts
 
 struct GiriPlayerAvatar: View {
     @EnvironmentObject private var store: GiriStore
@@ -615,6 +616,31 @@ private struct GiriSeasonSamplesPage: View {
         var id: String { sample.id }
     }
 
+    /// 0.40：このシーズンの回答の得票率の推移（締切の順。同じサイト・シーズンの値だけなので、定義の違う値は混ざらない）。
+    @ViewBuilder private var trendSection: some View {
+        let points = rows.filter { $0.date != nil }.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+        if points.count >= 2 {
+            Section {
+                AppCardSectionTitle(title: "得票率の推移", systemImage: "chart.xyaxis.line", accentColor: AppSectionAccent.artist,
+                                    infoTitle: "得票率の推移", infoMessage: "このシーズンの回答の得票率を締切の順に並べます。平均に入れなかった回答は薄く出します。")
+                    .listRowSeparator(.hidden)
+                Chart(points) { (row: Row) in
+                    LineMark(x: .value("締切", row.date ?? Date()), y: .value("得票率", row.sample.voteRate))
+                        .foregroundStyle(AppSectionAccent.artist.opacity(0.45))
+                    PointMark(x: .value("締切", row.date ?? Date()), y: .value("得票率", row.sample.voteRate))
+                        .foregroundStyle(row.sample.counted ? AppSectionAccent.artist : Color.secondary.opacity(0.45))
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+                        AxisValueLabel { if let rate = value.as(Double.self) { Text(rate.formatted(.number.precision(.fractionLength(0))) + "%").font(.system(size: 9)) } }
+                    }
+                }
+                .frame(height: 180)
+            }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
+        }
+    }
+
     private var rows: [Row] {
         samples.map { sample in
             let event = store.events.first { $0.id == sample.eventID }
@@ -628,6 +654,7 @@ private struct GiriSeasonSamplesPage: View {
 
     var body: some View {
         List {
+            trendSection
             Section {
                 AppCardSectionTitle(title: "平均に入れた回答", systemImage: "chart.bar", accentColor: AppSectionAccent.ticket,
                                     infoTitle: "平均に入れた回答について",

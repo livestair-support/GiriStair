@@ -435,6 +435,13 @@ GiriStairのiPhone版は **Swift / SwiftUI**、Android版は既存のFlutter実�
 - 組み合わせ表の画像の読み取りで、名前の横の点（「たろう 23pt」「はるか 5+0+4=9票」。単位か式がある時だけ）も組の点に入れる（`giriBoardScoredLine`）。
 - 審査は、方式＝今の `judging`（選択肢に「ネット投票」「勝敗のみ」を足した。集計では選択肢の文字の時だけ分ける）、単位＝`votesPerPrompt`（ルールの段階にも）、配点のメモ＝`judgingNote`。ルールの段階から結果の段階へ、入れていない欄だけ写す（お題ごとの投票は点をまだ入れていない時だけ）。
 
+## 文書の段階と同期の前の退避（Phase S、docs/architecture/08_migration_risks.md §2-2）
+
+- 文書に `requiredFeatureLevel`（書いた版の段階、今は `giriSupportedFeatureLevel = 1`）を書く。文書の値としては持たず、読む時に生の JSON から確かめる（`giriDocumentFeatureLevel`）。古い版に上書きされると困る項目を足す時は、この値を上げる。
+- この版より新しい段階の文書を読んだ時は表示だけ（`GiriStore.isReadOnly`）。保存（`mutate`）・回の作成と整理・同期への送信・同期と復元での取り込みをせず、バックアップは読んだ時のファイルのまま書き出す。メッセージは `GiriStore.readOnlyMessage`。
+- 同期で取り込む前に、今のファイルを `giristair.before-sync.json` に退避する（1つだけ。全データ削除の時に消す）。
+- 共有画像の優勝・準優勝・大会参加は `giriTournamentSummary` で数える（戦績のまとめと同じ）。サイトのシーズンの「平均に入れた回答」のページに得票率の推移を出す。
+
 ## 監視用の回を保存しない（docs/architecture/04_competition_rules.md §8-1）
 
 - 通常サイトの日程から作った、まだ何もしていない回（`giriIsMonitoringCycle`：参加・見送り・興味あり・キャンセル・結果・日程の手直し・大会の結果がない回）は、`ensureCurrentSiteCycles` で作った時は監視用の回としてメモリの中だけに置く。ファイル・バックアップ（`exportBackup`）・同期（`accountSnapshot`）には書かない（`storedDocument`）。一覧のカード・通知・お題/回答は今までどおりメモリの中の記録を使う。
