@@ -2333,6 +2333,60 @@ struct DomainRegression {
                       && giriSavedPromptFiltersText([]).isEmpty, "saved filters round-trip and unreadable settings read as none")
         }
 
+        // 0.40 大会・ルールの残り：組み合わせ表の画像の点、シーズンの計算の手順、周の合計での通過、進む先の段階（架空の名前だけ）。
+        do {
+            try check(giriBoardScoredLine("たろう 23pt")?.name == "たろう" && giriBoardScoredLine("はるか　5+0+4=9票").map { $0.scores == [5, 0, 4] && $0.total == 9 } == true
+                      && giriBoardScoredLine("第2試合") == nil && giriBoardScoredLine("12点") == nil && giriBoardScoredLine("チーム3") == nil,
+                      "a board line gives a name and points only with a unit or a sum")
+            let sheet = [GiriOCRLine(text: "Aブロック", midX: 0.2, midY: 0.1, height: 0.01, minX: 0.1),
+                         GiriOCRLine(text: "たろう 23pt", midX: 0.2, midY: 0.15, height: 0.01, minX: 0.1),
+                         GiriOCRLine(text: "はるか 9pt", midX: 0.2, midY: 0.2, height: 0.01, minX: 0.1)]
+            let readBlocks = giriBoardBlocks(lines: sheet, known: [], size: 4)
+            try check(readBlocks.first?.members == ["たろう", "はるか"] && readBlocks.first?.entries.map(\.effectiveTotal) == [23, 9], "points next to names in a board image go into the board")
+
+            // シーズンの計算の手順：回ごとに最高の1人あたりの点を合計（今の平均はそのまま）。
+            var first = GiriEvent(id: "season-steps-1", title: "架空のサイト"); first.onlineSiteId = "season-steps"; first.siteSeason = "S1"
+            var firstRound = EventRound(); firstRound.id = "season-r1"; first.rounds = [firstRound]
+            var second = first; second.id = "season-steps-2"; var secondRound = EventRound(); secondRound.id = "season-r2"; second.rounds = [secondRound]
+            var noteA = ThoughtNote(id: "season-note-1", title: "お題", kind: .answers); noteA.eventId = first.id; noteA.roundId = firstRound.id
+            noteA.answerRecords = [AnswerRecord(id: "s-a", text: "案A", isSubmitted: true, points: 10, voterCount: 10), AnswerRecord(id: "s-b", text: "案B", isSubmitted: true, points: 5, voterCount: 10)]
+            var noteB = ThoughtNote(id: "season-note-2", title: "お題", kind: .answers); noteB.eventId = second.id; noteB.roundId = secondRound.id
+            noteB.answerRecords = [AnswerRecord(id: "s-c", text: "案C", isSubmitted: true, points: 4, voterCount: 5)]
+            let bestPerRound = GiriScoring(.bestPerPrompt)
+            let plain = giriSeasonTotals(siteID: "season-steps", seasonID: nil, seasonName: "S1", events: [first, second], notes: [noteA, noteB])
+            let stepped = giriSeasonTotals(siteID: "season-steps", seasonID: nil, seasonName: "S1", events: [first, second], notes: [noteA, noteB], scoring: bestPerRound)
+            try check(plain.ruleScore == nil && stepped.averageVoteRate == plain.averageVoteRate && stepped.ruleScoreCount == 2
+                      && stepped.ruleScore.map { abs($0 - 1.8) < 0.000001 } == true, "season steps add a rule score without changing the average")
+            try check(giriScoringValueText(55.26, GiriScoring(value: GiriScoreValue.voteRate.rawValue)) == "55.3%" && giriScoringValueText(1.5, GiriScoring()) == giriScoreText(1.5),
+                      "rule scores are shown as a rate or points per voter")
+            var rule = GiriRule(kind: .online)
+            let plainRuleKeys = Set((try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule)) as? [String: Any] ?? [:]).keys)
+            rule.scoringSteps = bestPerRound
+            let decodedRule = try JSONDecoder().decode(GiriRule.self, from: JSONEncoder().encode(rule))
+            try check(!plainRuleKeys.contains("scoringSteps") && decodedRule.scoringSteps == bestPerRound, "season steps are written only when chosen")
+
+            // 周ごとの組：人ごとの周の合計（または平均）で、段階全体から決める。
+            func lapEntry(_ name: String, _ total: Double) -> GiriBoardEntry { var entry = GiriBoardEntry(name: name); entry.total = total; return entry }
+            let lap1 = GiriBoardBlock(name: "1周目", members: ["甲", "乙", "丙"], roundID: "lap-1", entries: [lapEntry("甲", 5), lapEntry("乙", 7), lapEntry("丙", 3)])
+            let lap2 = GiriBoardBlock(name: "2周目", members: ["甲", "乙", "丙"], roundID: "lap-2", entries: [lapEntry("甲", 6), lapEntry("乙", 7), lapEntry("丙", 4)])
+            let lapBoard = GiriStageBoard(id: "laps", blocks: [lap1, lap2])
+            var lapStage = ResultStage(); lapStage.advanceCount = 1
+            let lapClauses = giriEffectiveAdvanceClauses(nil, stage: lapStage, board: lapBoard)
+            let lapEvaluation = giriAdvanceCandidates(lapBoard, clauses: lapClauses)
+            try check(lapClauses.first?.scopeValue == .overall && lapEvaluation.isComplete && lapEvaluation.candidate(for: "乙")?.result == .advanced
+                      && lapEvaluation.candidate(for: "甲")?.result == .eliminated && lapEvaluation.notes.first == "周の合計で決めています。", "laps are summed per person before deciding")
+            try check(giriLapTotalBoard(lapBoard, average: true).blocks[0].entries.first { $0.name == "甲" }?.total == 5.5
+                      && giriAdvanceCandidates(lapBoard, clauses: lapClauses, lapRanking: "average").notes.first == "周の平均で決めています。", "laps can be averaged")
+            var gapLap = lap2; gapLap.entries.removeLast()
+            try check(!giriAdvanceCandidates(GiriStageBoard(id: "gap", blocks: [lap1, gapLap]), clauses: lapClauses).isComplete, "a missing lap leaves the stage undecided")
+
+            // 進む先の段階は説明に名前を付ける（敗者復活・次の段階は今までどおり）。
+            var toFinal = GiriAdvanceClause(scope: GiriAdvanceScope.block.rawValue, pick: GiriAdvancePick.winner.rawValue); toFinal.destination = "rs-final"
+            var toRepechage = toFinal; toRepechage.destination = "repechage"
+            try check(toFinal.destinationStageID == "rs-final" && toRepechage.destinationStageID == nil
+                      && giriAdvanceClausesText([toFinal], stageNames: ["rs-final": "決勝"]) == "各組の1位（決勝へ）", "a chosen destination stage is named")
+        }
+
         // 0.25.1 the same person in both the participants and interested columns stays a participant.
         do {
             func cell(_ text: String, column: Int, row: Int) -> GiriOCRLine {

@@ -3212,15 +3212,32 @@ func giriBoardHeader(_ text: String) -> String? {
 /// 組み合わせの画像から組を読む。見出しの下の名前を、同じ列のすぐ上の見出しの組に入れる。
 /// 見出しがない時は、上から順（左右に山がある表は左 → 右）の名前を size 人ずつに分ける。
 func giriBoardBlocks(lines: [GiriOCRLine], known: [String], size: Int) -> [GiriBoardBlock] {
-    func clean(_ text: String) -> String? {
+    // 0.40：名前の横の点（「たろう 23pt」「はるか 5+0+4=9票」）も読み、組み合わせの点・結果に入れる。
+    var scoredNames: [String: GiriLiveResultEntry] = [:]
+    func plainClean(_ text: String) -> String? {
         let value = giriCleanParticipantText(text).name
         guard !value.isEmpty, !giriIsParticipantNoise(value), giriBoardHeader(value) == nil else { return nil }
         return giriMatchRegisteredName(value, truncated: false, known: known) ?? value
     }
+    func clean(_ text: String) -> String? {
+        guard let scored = giriBoardScoredLine(text) else { return plainClean(text) }
+        guard let name = plainClean(scored.name) else { return nil }
+        scoredNames[playerSearchKey(name)] = GiriLiveResultEntry(name: name, scores: scored.scores, total: scored.total)
+        return name
+    }
+    func withScores(_ blocks: [GiriBoardBlock]) -> [GiriBoardBlock] {
+        guard !scoredNames.isEmpty else { return blocks }
+        return blocks.map { block -> GiriBoardBlock in
+            var value = block
+            value.entries = block.members.compactMap { scoredNames[playerSearchKey($0)] }.compactMap(giriBoardEntry(from:))
+            return value
+        }
+    }
     let sorted = giriReadingOrder(lines)
     let headers = sorted.compactMap { line in giriBoardHeader(line.text).map { (line: line, name: $0) } }
     guard !headers.isEmpty else {
-        return giriBoardBlocks(members: giriBracketOrder(lines).compactMap(clean), size: size)
+        let names = giriBracketOrder(lines).compactMap(clean)
+        return withScores(giriBoardBlocks(members: names, size: size))
     }
     var blocks = headers.map { GiriBoardBlock(name: $0.name) }
     var seen = Set<String>()
@@ -3238,7 +3255,18 @@ func giriBoardBlocks(lines: [GiriOCRLine], known: [String], size: Int) -> [GiriB
         }
         if let chosen { blocks[chosen].members.append(name) }
     }
-    return blocks.filter { !$0.members.isEmpty }
+    return withScores(blocks.filter { !$0.members.isEmpty })
+}
+
+/// 0.40：組み合わせ表の 1 行の名前と点（「たろう 23pt」「はるか 5+0+4=9票」）。点の単位か「＝」の式がある時だけ（名前の数字と間違えないため）。
+func giriBoardScoredLine(_ text: String) -> (name: String, scores: [Double], total: Double)? {
+    let value = giriHalfwidthAlphanumerics(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let groups = giriRegexGroups(#"^(.*?\S)\s*((?:[0-9]+(?:\.[0-9]+)?\s*\+\s*)+[0-9]+(?:\.[0-9]+)?\s*=\s*)?([0-9]+(?:\.[0-9]+)?)\s*(?:pt|PT|Pt|票|点|ポイント|P)$"#, in: value).first,
+          let total = Double(groups[3]) else { return nil }
+    let name = groups[1].trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, name.range(of: #"^[0-9\s.+=]+$"#, options: .regularExpression) == nil else { return nil }
+    let scores = groups[2].components(separatedBy: CharacterSet(charactersIn: "+=")).compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+    return (name, scores, total)
 }
 
 /// 組み合わせから、自分の記録（組・相手・通過／敗退）を入れる。自分がいない組み合わせは何もしない。

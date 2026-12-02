@@ -20,6 +20,9 @@ struct GiriSeasonTotals: Equatable {
 
     /// 平均の元にした値（回答ごと・旧データの回ごと）。押して内訳を確かめるのに使う。
     var samples: [GiriSeasonSample] = []
+    /// 0.40：ルールの計算の手順（GiriRule.scoringSteps）で出した成績と、数えた値の数。手順がない時は nil。
+    var ruleScore: Double? = nil
+    var ruleScoreCount = 0
 
     var rateSampleCount: Int { scoredAnswerCount + legacyRoundResultCount }
     /// 規定回答数より多く記録があり、低い方を平均から外したか。
@@ -37,6 +40,9 @@ struct GiriSeasonSample: Equatable, Identifiable {
     var pointsPerVoter: Double?
     /// 平均に入れたか（規定回答数より多い時、得票率の低い回答は入れない）。
     var counted: Bool = true
+    /// 0.40：得点と投票人数（ルールの計算の手順の「得点」「投票人数で重み付けした平均」に使う）。
+    var points: Double? = nil
+    var voterCount: Int? = nil
     var id: String { answerID ?? ("round:" + eventID + ":" + (roundID ?? "")) }
     var isAnswer: Bool { answerID != nil }
 }
@@ -51,7 +57,8 @@ func giriSeasonTotals(
     seasonName: String,
     events: [GiriEvent],
     notes: [ThoughtNote],
-    requiredAnswerCount: Int? = nil
+    requiredAnswerCount: Int? = nil,
+    scoring: GiriScoring? = nil
 ) -> GiriSeasonTotals {
     let requestedID = seasonAnalyticsID(seasonID)
     let name = seasonName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,7 +97,8 @@ func giriSeasonTotals(
             for answer in submitted {
                 guard let rate = seasonAnalyticsRate(answer.voteRate) else { continue }
                 samples.append(GiriSeasonSample(eventID: event.id, roundID: seasonAnalyticsRoundID(note.roundId, event: event), noteID: note.id,
-                                                answerID: answer.id, voteRate: rate, pointsPerVoter: seasonAnalyticsRate(answer.pointsPerVoter)))
+                                                answerID: answer.id, voteRate: rate, pointsPerVoter: seasonAnalyticsRate(answer.pointsPerVoter),
+                                                points: answer.points, voterCount: answer.voterCount))
                 totals.scoredAnswerCount += 1
                 if let roundID = seasonAnalyticsRoundID(note.roundId, event: event) {
                     roundsWithAnswerRates.insert(roundID)
@@ -108,6 +116,7 @@ func giriSeasonTotals(
         let stages = event.tournamentResult?.stages ?? []
         var fallbackRates: [String: Double] = [:]
         var fallbackPerVoter: [String: Double] = [:]
+        var fallbackPoints: [String: (points: Double?, voters: Int?)] = [:]
         // Exact round results win over a stage-wide legacy result for the same
         // round regardless of their position in the stored result array.
         for stage in stages where seasonAnalyticsID(stage.roundId) == nil {
@@ -116,6 +125,7 @@ func giriSeasonTotals(
                   !roundsWithAnswerRates.contains(roundID) else { continue }
             fallbackRates[roundID] = rate
             fallbackPerVoter[roundID] = seasonAnalyticsRate(stage.pointsPerVoter)
+            fallbackPoints[roundID] = (stage.points, stage.voterCount)
         }
         for stage in stages {
             guard let roundID = seasonAnalyticsID(stage.roundId),
@@ -123,10 +133,12 @@ func giriSeasonTotals(
                   !roundsWithAnswerRates.contains(roundID) else { continue }
             fallbackRates[roundID] = rate
             fallbackPerVoter[roundID] = seasonAnalyticsRate(stage.pointsPerVoter)
+            fallbackPoints[roundID] = (stage.points, stage.voterCount)
         }
         for key in fallbackRates.keys.sorted() {
             if let rate = fallbackRates[key] {
-                samples.append(GiriSeasonSample(eventID: event.id, roundID: key, voteRate: rate, pointsPerVoter: fallbackPerVoter[key]))
+                samples.append(GiriSeasonSample(eventID: event.id, roundID: key, voteRate: rate, pointsPerVoter: fallbackPerVoter[key],
+                                                points: fallbackPoints[key]?.points, voterCount: fallbackPoints[key]?.voters))
             }
         }
         totals.legacyRoundResultCount += fallbackRates.count
@@ -147,6 +159,20 @@ func giriSeasonTotals(
     }
     totals.samples = samples
     totals.countedSampleCount = counted.count
+    // 0.40：ルールの計算の手順がある時は、回ごとの値をその手順で計算する（今の平均はそのまま出す）。
+    if let scoring {
+        var order: [String] = []
+        var groups: [String: [GiriScoreInput]] = [:]
+        for sample in samples {
+            let key = sample.eventID + "|" + (sample.roundID ?? "")
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(GiriScoreInput(points: sample.points, voterCount: sample.voterCount,
+                                                           pointsPerVoter: sample.pointsPerVoter, voteRate: sample.voteRate))
+        }
+        let result = giriScore(inputs: order.compactMap { groups[$0] }, scoring: scoring)
+        totals.ruleScore = result.total
+        totals.ruleScoreCount = result.countedValues
+    }
     let rates = counted.map(\.voteRate)
     let perVoter = counted.compactMap(\.pointsPerVoter)
     if !rates.isEmpty {
