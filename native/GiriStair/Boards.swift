@@ -88,7 +88,7 @@ struct GiriStageBoardEditor: View {
 
     /// 0.38：組の点・順位と通過の条件から出した通過の候補。押した時だけ、結果が空の人に入れる。
     private var candidateSection: some View {
-        let evaluation = giriAdvanceCandidates(board, clauses: clauses)
+        let evaluation = giriAdvanceCandidates(board, clauses: clauses, lapRanking: ruleStage?.rankBy ?? "")
         let entries = board.blocks.flatMap(giriBoardEntries)
         let pending = evaluation.candidates.filter { candidate in
             entries.first { playerSearchKey($0.name) == candidate.id }?.result.isEmpty ?? true
