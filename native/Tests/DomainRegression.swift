@@ -2319,6 +2319,20 @@ struct DomainRegression {
             try check(sitePastCycleChoices(stored, events: store.events, now: day(0), limit: 1).count <= 1, "the number of choices is limited")
         }
 
+        // 0.40 保存した絞り込みの条件（端末の設定に JSON で持つ）。
+        do {
+            var seasonal = GiriPromptFilter(); seasonal.tags = ["季節"]; seasonal.usage = ["unused"]
+            var starredOnly = GiriPromptFilter(); starredOnly.includesShelved = true
+            var saved = giriSavingPromptFilter(seasonal, name: " 未使用の季節もの ", into: [])
+            saved = giriSavingPromptFilter(starredOnly, name: "", into: saved)
+            try check(saved.map(\.name) == ["未使用の季節もの", "条件2"] && saved[0].filter == seasonal, "filters are saved with trimmed or numbered names")
+            saved = giriSavingPromptFilter(starredOnly, name: "未使用の季節もの", into: saved)
+            try check(saved.count == 2 && saved[0].filter == starredOnly, "saving under the same name replaces the filter")
+            let text = giriSavedPromptFiltersText(saved)
+            try check(giriSavedPromptFilters(text) == saved && giriSavedPromptFilters("").isEmpty && giriSavedPromptFilters("{broken").isEmpty
+                      && giriSavedPromptFiltersText([]).isEmpty, "saved filters round-trip and unreadable settings read as none")
+        }
+
         // 0.25.1 the same person in both the participants and interested columns stays a participant.
         do {
             func cell(_ text: String, column: Int, row: Int) -> GiriOCRLine {

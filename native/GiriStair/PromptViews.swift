@@ -468,6 +468,7 @@ struct GiriPromptUseEditor: View {
             TextField("想定していた方向と実際の違い", text: reviewText(\.gapNote), axis: .vertical).lineLimit(1...5)
             TextField("改題したい点", text: reviewText(\.revisionNote), axis: .vertical).lineLimit(1...5)
             GiriNamesField(title: "印象的だった回答者", names: notablePlayers, priorityNames: people)
+            notableAnswerRows
             TextField("メモ", text: reviewText(\.memo), axis: .vertical).lineLimit(1...6)
         }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
     }
@@ -488,6 +489,36 @@ struct GiriPromptUseEditor: View {
     private var notablePlayers: Binding<[String]> {
         Binding<[String]>(get: { draft.review?.notablePlayers ?? [] },
                           set: { (value: [String]) in updateReview { (review: inout GiriPromptReview) in review.notablePlayers = value } })
+    }
+
+    /// 0.40：このお題に入れた回答（想定回答・他人の回答）から、印象的だった回答を選ぶ。
+    @ViewBuilder private var notableAnswerRows: some View {
+        let answers = (store.notes.first { $0.id == noteID }?.effectiveAnswerRecords ?? [])
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !answers.isEmpty {
+            HStack(spacing: 6) {
+                GiriEditorLabel("印象的だった回答")
+                AppInfoButton(title: "印象的だった回答", message: "このお題に入れた想定回答・他人の回答から選びます。", tintColor: AppSectionAccent.ticket)
+            }
+            ForEach(answers) { (answer: AnswerRecord) in
+                Toggle(isOn: notableAnswer(answer.id)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(answer.text).font(.subheadline).lineLimit(3)
+                        if !answer.isOwn { Text(answer.answerer).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                .tint(AppSectionAccent.ticket)
+            }
+        }
+    }
+
+    private func notableAnswer(_ id: String) -> Binding<Bool> {
+        Binding<Bool>(get: { draft.review?.notableAnswerIDs.contains(id) ?? false }, set: { (isOn: Bool) in
+            updateReview { (review: inout GiriPromptReview) in
+                if isOn { if !review.notableAnswerIDs.contains(id) { review.notableAnswerIDs.append(id) } }
+                else { review.notableAnswerIDs.removeAll { $0 == id } }
+            }
+        })
     }
 
     private var ratingPicker: some View {
@@ -682,9 +713,16 @@ struct GiriPromptFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var filter: GiriPromptFilter
     let count: (GiriPromptFilter) -> Int
+    /// 0.40：保存した条件（端末の設定）。
+    @AppStorage("giriSavedPromptFilters") private var savedFiltersText = ""
+    @State private var savingName = ""
+    @State private var naming = false
+
+    private var savedFilters: [GiriSavedPromptFilter] { giriSavedPromptFilters(savedFiltersText) }
 
     var body: some View {
         Form {
+            savedSection
             Section {
                 AppCardSectionTitle(title: "お題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo,
                                     infoTitle: "絞り込みについて",
@@ -720,12 +758,49 @@ struct GiriPromptFilterSheet: View {
         }
         .appEditorFormStyle()
         .giriNavigationBarStyle()
+        .alert("条件を保存", isPresented: $naming) {
+            TextField("名前（例：未使用の季節もの）", text: $savingName)
+            Button("キャンセル", role: .cancel) {}
+            Button("保存") {
+                savedFiltersText = giriSavedPromptFiltersText(giriSavingPromptFilter(filter, name: savingName, into: savedFilters))
+                playLiveStairSaveFeedback()
+            }
+        } message: { Text("同じ名前の条件は置き換えます。") }
         .navigationTitle("絞り込み（\(count(filter))件）")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("解除") { filter = GiriPromptFilter() }.disabled(filter.activeCount == 0) }
             ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() }.fontWeight(.bold) }
         }
+    }
+
+    /// 0.40：保存した条件（押すとその条件にする）と、今の条件の保存。
+    private var savedSection: some View {
+        Section {
+            AppCardSectionTitle(title: "保存した条件", systemImage: "bookmark", accentColor: AppSectionAccent.favorite,
+                                infoTitle: "保存した条件", infoMessage: "よく使う絞り込みを名前を付けて残せます。この端末に保存します。")
+                .listRowSeparator(.hidden)
+            ForEach(savedFilters) { item in
+                Button { filter = item.filter } label: {
+                    HStack {
+                        Text(item.name).foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        if item.filter == filter { Image(systemName: "checkmark").foregroundStyle(accentActionColor) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .onDelete { offsets in
+                var items = savedFilters
+                items.remove(atOffsets: offsets)
+                savedFiltersText = giriSavedPromptFiltersText(items)
+                playLiveStairDeleteFeedback()
+            }
+            Button { savingName = ""; naming = true } label: { Label("今の条件を保存", systemImage: "bookmark.circle") }
+                .disabled(filter.activeCount == 0)
+                .tint(accentActionColor)
+        }.appSectionCardStyle(accentColor: AppSectionAccent.favorite)
     }
 
     @ViewBuilder private func optionGroup(_ title: String, values: [(String, String)], selection: Binding<[String]>) -> some View {
