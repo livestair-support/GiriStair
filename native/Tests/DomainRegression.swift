@@ -2493,6 +2493,27 @@ struct DomainRegression {
             try check(giriAnalyticsOrganizers(events) == ["主催の人", "共催の人", "別の主催"], "organizers are offered by how often they appear")
         }
 
+        // 0.40 お題・回答の月別（種類ごとに並べる。年を選ぶとその年の12か月）。
+        do {
+            var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC") ?? .current
+            func date(_ text: String) -> Date { GiriDates.parse(text) ?? Date() }
+            let series = giriMonthlyDateSeries([("作ったお題", [date("2026-03-05T12:00:00Z"), date("2026-03-20T12:00:00Z"), date("2025-12-01T12:00:00Z")]),
+                                                ("提出", [date("2026-04-01T12:00:00Z")])], year: 2026, calendar: utc)
+            let march = series.values.filter { utc.component(.month, from: $0.date) == 3 }
+            try check(series.months.count == 12 && series.values.count == 24 && series.maximum == 2
+                      && march.first { $0.name == "作ったお題" }?.count == 2 && march.first { $0.name == "提出" }?.count == 0, "a year shows twelve months for each kind")
+            let all = giriMonthlyDateSeries([("作ったお題", [date("2025-12-01T12:00:00Z"), date("2026-03-05T12:00:00Z")])], calendar: utc)
+            try check(all.months.count == 24 && !all.isEmpty && giriMonthlyDateSeries([("提出", [])], year: 2026, calendar: utc).isEmpty, "the whole period spans the recorded years")
+
+            var prompt = ThoughtNote(id: "chart-prompt", title: "お題", kind: .prompts); prompt.createdAt = date("2026-05-01T12:00:00Z")
+            var used = GiriPromptUse(); used.state = GiriPromptUseState.used.rawValue; used.date = date("2026-06-01T12:00:00Z"); prompt.uses = [used]
+            var answer = ThoughtNote(id: "chart-answer", title: "回答", kind: .answers); answer.createdAt = date("2026-07-01T12:00:00Z")
+            answer.answerRecords = [AnswerRecord(id: "c1", text: "案", isSubmitted: true), AnswerRecord(id: "c2", text: "没案")]
+            let groups = giriPromptAnswerMonthlyGroups([prompt, answer], events: [], format: .live)
+            try check(groups.map { $0.name } == ["作ったお題", "使用", "提出"] && groups.map { $0.dates.count } == [1, 1, 1]
+                      && giriPromptAnswerMonthlyGroups([prompt, answer], events: [], format: .onlineLong)[2].dates.isEmpty, "monthly kinds count prompts, uses and submitted answers of the format")
+        }
+
         // 0.26 OCR names with @/bracket notes and 一/ー, merging two records of the same player.
         do {
             try check(giriCleanParticipantText("しゅにく@大喜利垢").name == "しゅにく" && giriCleanParticipantText("しゅにく ＠告知").name == "しゅにく"

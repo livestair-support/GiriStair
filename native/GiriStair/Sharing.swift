@@ -158,10 +158,23 @@ struct GiriStatisticsView: View {
                 previousRow("提出（" + selectedFormat.title + "）", current: answers.submitted.count, previous: beforeAnswers.submitted.count, unit: "件")
             }.appSectionCardStyle(accentColor: AppSectionAccent.venue)
         }
+        promptMonthSection
         promptUseSection(prompts, period: period)
         provisionSection(prompts)
         if !prompts.styles.isEmpty || !prompts.tags.isEmpty { promptKindSection(prompts) }
         answerSection(answers)
+    }
+
+    /// 0.40：作ったお題・使用・提出の月別（年を選んだ時はその年、全期間は記録のある年すべて）。
+    @ViewBuilder private var promptMonthSection: some View {
+        let series = giriMonthlyDateSeries(giriPromptAnswerMonthlyGroups(store.notes, events: store.events, format: selectedFormat), year: year == 0 ? nil : year)
+        Section {
+            AppCardSectionTitle(title: "月別", systemImage: "calendar", accentColor: AppSectionAccent.artist,
+                                infoTitle: "月別について", infoMessage: "作ったお題は作った日、使用は使った日、提出はその回の締切の月に入れます。提出は上で選んだ形式だけです。")
+                .listRowSeparator(.hidden)
+            if series.isEmpty { CenteredEmptyMessage(systemImage: "chart.bar", title: "記録がありません") }
+            else { GiriActivityMonthChart(series: series).frame(height: 220) }
+        }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
     }
 
     private func promptMakingSection(_ prompts: GiriPromptActivity) -> some View {
@@ -365,6 +378,66 @@ private struct GiriStatisticsNotes: View {
 
 /// Source-style month chart with a complete calendar axis. A single record
 /// retains a narrow bar rather than becoming a full-width coloured rectangle.
+/// 0.40：種類ごとの月別の棒（作ったお題・使用・提出を並べる）。軸の作りは参加回数の月別と同じ。
+private struct GiriActivityMonthChart: View {
+    var series: GiriMonthlyDateSeries
+    var ink: Color = .primary
+    private static let colors: [String: Color] = ["作ったお題": AppSectionAccent.memo, "使用": AppSectionAccent.live, "提出": AppSectionAccent.song]
+    private var yStep: Int { max(1, Int(ceil(Double(max(1, series.maximum)) / 4))) }
+    private var yUpper: Int { max(3, ((series.maximum + yStep - 1) / yStep) * yStep) }
+    private var xTicks: [Date] {
+        let step = max(1, Int(ceil(Double(series.months.count) / 12)))
+        return series.months.enumerated().compactMap { $0.offset % step == 0 ? $0.element : nil }
+    }
+    private var names: [String] {
+        var values: [String] = []
+        for value in series.values where !values.contains(value.name) { values.append(value.name) }
+        return values
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Chart(series.values) { (value: GiriMonthlyDateSeries.Value) in
+                BarMark(x: .value("月", value.date, unit: .month), y: .value("件数", value.count),
+                        width: .fixed(max(2, min(6, 300 / CGFloat(max(1, series.months.count * 3)) * 0.65))))
+                    .foregroundStyle(by: .value("種類", value.name))
+                    .position(by: .value("種類", value.name))
+            }
+            .chartForegroundStyleScale(domain: names, range: names.map { Self.colors[$0] ?? AppSectionAccent.artist })
+            .chartLegend(.hidden)
+            .chartXScale(domain: series.start...series.end)
+            .chartYScale(domain: 0...yUpper)
+            .chartXAxis {
+                AxisMarks(values: xTicks) { value in
+                    AxisTick().foregroundStyle(ink.opacity(0.18))
+                    AxisValueLabel {
+                        if let date = value.as(Date.self) {
+                            let month = Calendar.current.component(.month, from: date)
+                            Text(series.months.count > 12 && month == 1 ? String(Calendar.current.component(.year, from: date)) : "\(month)月")
+                                .font(.system(size: 9, weight: .medium)).foregroundStyle(ink.opacity(0.65))
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: Array(stride(from: 0, through: yUpper, by: yStep))) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 2])).foregroundStyle(ink.opacity(0.13))
+                    AxisValueLabel {
+                        if let count = value.as(Int.self) { Text("\(count)").font(.system(size: 9)).foregroundStyle(ink.opacity(0.65)) }
+                    }
+                }
+            }
+            HStack(spacing: 12) {
+                ForEach(names, id: \.self) { name in
+                    HStack(spacing: 5) {
+                        Circle().fill(Self.colors[name] ?? AppSectionAccent.artist).frame(width: 6, height: 6)
+                        Text(name).font(.system(size: 9, weight: .medium)).foregroundStyle(ink.opacity(0.7)).lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct GiriMonthChart: View {
     var records: [GiriEvent]
     var year: Int? = nil
