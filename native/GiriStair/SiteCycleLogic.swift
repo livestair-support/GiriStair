@@ -2331,5 +2331,14 @@ func sitePastCycleChoices(_ site: OnlineSite, events: [GiriEvent], now: Date = D
             return abs(other.timeIntervalSince(start)) < 3600
         }
     }
-    return Array(values.sorted { ($0.start ?? .distantPast) > ($1.start ?? .distantPast) }.prefix(limit))
+    // 同じ回（1時間以内に始まる回）は、違う日の日程から出ても1つにする。
+    var unique: [SiteCycleDescriptor] = []
+    for descriptor in values.sorted(by: { ($0.start ?? .distantPast) > ($1.start ?? .distantPast) }) {
+        let duplicate = unique.contains { kept in
+            guard let a = kept.start, let b = descriptor.start else { return kept.cycleKey == descriptor.cycleKey }
+            return abs(a.timeIntervalSince(b)) < 3600
+        }
+        if !duplicate { unique.append(descriptor) }
+    }
+    return Array(unique.prefix(limit))
 }

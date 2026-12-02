@@ -2305,8 +2305,11 @@ struct DomainRegression {
                       "past rounds are offered newest first and only when they have ended")
             let joined = try store.createSiteCycle(site.id, descriptor: choices[0], join: true, now: day(0))
             let after = sitePastCycleChoices(stored, events: store.events, now: day(0))
-            try check(joined.isActualParticipant && !after.contains { $0.cycleKey == choices[0].cycleKey } && after.count == choices.count - 1,
-                      "a past round joined from the schedule leaves the choices")
+            try check(joined.isActualParticipant, "a past round chosen from the schedule is joined")
+            try check(!after.contains { $0.cycleKey == choices[0].cycleKey || $0.start == choices[0].start },
+                      "a joined past round leaves the choices; choices \(choices.map(\.cycleKey)) after \(after.map(\.cycleKey))")
+            try check(after.count == choices.count - 1, "only the joined round leaves the choices: \(choices.count) before, \(after.count) after")
+            try check(Set(choices.compactMap(\.start)).count == choices.count, "the same round is offered once")
             try check(sitePastCycleChoices(stored, events: store.events, now: day(0), limit: 1).count <= 1, "the number of choices is limited")
         }
 
