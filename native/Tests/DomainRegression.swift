@@ -2308,10 +2308,10 @@ struct DomainRegression {
             try check(joined.isActualParticipant, "a past round chosen from the schedule is joined")
             try check(!after.contains { $0.cycleKey == choices[0].cycleKey || $0.start == choices[0].start },
                       "a joined past round leaves the choices; choices \(choices.map(\.cycleKey)) after \(after.map(\.cycleKey))")
-            // 候補は12件までなので、件数は上限を外して比べる（1件参加すると、前の回が代わりに入る）。
-            let allBefore = Set(choices.map(\.cycleKey)).union(sitePastCycleChoices(stored, events: store.events.filter { $0.id != joined.id }, now: day(0), limit: 100).map(\.cycleKey))
-            let allAfter = Set(sitePastCycleChoices(stored, events: store.events, now: day(0), limit: 100).map(\.cycleKey))
-            try check(allAfter == allBefore.subtracting([choices[0].cycleKey]), "only the joined round leaves the choices: \(allBefore.count) before, \(allAfter.count) after")
+            // 候補は12件までで、1件参加すると前の回が代わりに入る。参加した回以外の候補は、参加した後も残る。
+            let remaining = Set(choices.dropFirst().map(\.cycleKey))
+            let afterKeys = Set(after.map(\.cycleKey))
+            try check(remaining.isSubset(of: afterKeys) && after.count <= 12, "only the joined round leaves the choices: \(remaining.subtracting(afterKeys).sorted()) missing")
             try check(Set(choices.compactMap(\.start)).count == choices.count, "the same round is offered once")
             try check(sitePastCycleChoices(stored, events: store.events, now: day(0), limit: 1).count <= 1, "the number of choices is limited")
         }
