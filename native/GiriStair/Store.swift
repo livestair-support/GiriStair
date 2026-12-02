@@ -995,6 +995,32 @@ final class GiriStore: ObservableObject {
         return event
     }
     func ensureCurrentSiteCycles(now: Date = Date()) throws {
+        try generateCurrentSiteCycles(now: now)
+        // 0.40（Q18）：以前の版が保存した、何もしていない終わった回の記録を消す。
+        try removeEmptyPastSiteCycles(now: now)
+    }
+
+    /// 0.40（docs/architecture/10_open_questions.md Q18）：以前の版が保存した、何もしていない終わった通常サイトの回を消す。
+    /// 参加・見送り・興味あり・キャンセル・結果・日程の手直し・お題/回答・メモのある回は残す。休止中のサイトの回と、
+    /// 日付の分からない回、保存していない監視用の回（メモリの中だけ）は触らない。消した回は「最近削除した会」には入れない（中身がないため）。
+    @discardableResult
+    func removeEmptyPastSiteCycles(now: Date = Date()) throws -> Int {
+        let activeSites = Dictionary(uniqueKeysWithValues: onlineSites.filter { !$0.isPaused }.map { ($0.id, $0) })
+        let referenced = Set(notes.compactMap(\.eventId))
+        let ids = Set(events.filter { event in
+            guard let siteID = event.onlineSiteId, let site = activeSites[siteID], giriIsMonitoringCycle(event),
+                  !referenced.contains(event.id), !monitoringEventIDs.contains(event.id) else { return false }
+            let memo = event.memo.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard memo.isEmpty || memo == site.memo.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            guard let end = event.effectiveRounds.compactMap({ $0.votingEnd ?? $0.submissionEnd }).max() else { return false }
+            return end <= now
+        }.map(\.id))
+        guard !ids.isEmpty else { return 0 }
+        try mutate { next in next.events.removeAll { ids.contains($0.id) } }
+        return ids.count
+    }
+
+    private func generateCurrentSiteCycles(now: Date) throws {
         // 0.39：ここで作った回は監視用の回として保存しない（参加・見送り・お題/回答などをした時に保存する）。
         let before = Set(events.map(\.id))
         monitoringGenerationBefore = before

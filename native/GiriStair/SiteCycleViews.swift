@@ -78,6 +78,7 @@ struct GiriSitePastCycleEditor: View {
 
     var body: some View {
         Form {
+            scheduleSection
             cycleSection
             if asksRules { rulesSection }
         }
@@ -96,11 +97,50 @@ struct GiriSitePastCycleEditor: View {
         .onAppear(perform: load)
     }
 
+    /// 0.40：まだ記録していない過去の回を日程から出す。押すと参加した回として追加する（画面は閉じず、続けて追加できる）。
+    @ViewBuilder private var scheduleSection: some View {
+        if let site {
+            let choices = sitePastCycleChoices(site, events: store.events)
+            if !choices.isEmpty {
+                Section {
+                    AppCardSectionTitle(title: "日程から選ぶ", systemImage: "calendar", accentColor: AppSectionAccent.live,
+                                        infoTitle: "日程から選ぶ",
+                                        infoMessage: "サイトの日程から、まだ記録していない過去の回を出します。押すと参加した回として追加します。")
+                        .listRowSeparator(.hidden)
+                    ForEach(choices, id: \.cycleKey) { descriptor in
+                        Button { addFromSchedule(descriptor) } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(siteCycleTitle(site, descriptor: descriptor)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                    if let deadline = descriptor.round.submissionEnd {
+                                        Text("投稿の締切 " + GiriDateText.day(deadline)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "plus.circle").foregroundStyle(accentActionColor)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(siteCycleTitle(site, descriptor: descriptor) + "を参加した回として追加")
+                    }
+                }.appSectionCardStyle(accentColor: AppSectionAccent.live)
+            }
+        }
+    }
+
+    private func addFromSchedule(_ descriptor: SiteCycleDescriptor) {
+        store.run {
+            try store.createSiteCycle(siteID, descriptor: descriptor, join: true)
+            playLiveStairSaveFeedback()
+        }
+    }
+
     private var cycleSection: some View {
         Section {
             AppCardSectionTitle(title: "参加した回", systemImage: "clock.arrow.circlepath", accentColor: AppSectionAccent.artist,
                                 infoTitle: "参加した回の追加",
-                                infoMessage: "一覧に出ていない過去の回を、投稿の締切から追加します。お題・回答と結果はあとから入れられます。")
+                                infoMessage: "日程にない過去の回を、投稿の締切から追加します。お題・回答と結果はあとから入れられます。")
                 .listRowSeparator(.hidden)
             if usesSeasons { seasonRow }
             Picker("日程", selection: $kind) {
