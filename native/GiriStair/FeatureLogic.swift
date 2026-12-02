@@ -640,6 +640,8 @@ struct GiriTournamentSummary: Equatable {
     var individualCount = 0
     var teamCount = 0
     var furthest: [StageKind: Int] = [:]
+    /// 0.39：最終結果が未入力の大会（優勝率・決勝進出率の分母には今までどおり入る。docs/architecture/10_open_questions.md Q17）。
+    var unrecorded = 0
 }
 
 /// 戦績のまとめに入る大会（自分がプレイヤーとして出て、終わった大会）。
@@ -666,6 +668,7 @@ func giriTournamentSummary(_ events: [GiriEvent], now: Date = Date()) -> GiriTou
             if passed { value.qualifierPassed += 1 }
         }
         if let kind = event.furthestStageKind { value.furthest[kind, default: 0] += 1 }
+        if !event.hasFinalResult { value.unrecorded += 1 }
     }
     return value
 }
@@ -675,6 +678,8 @@ enum GiriSummaryMetric: Hashable {
     case completed, champions, runnersUp, thirds, bestFours, finalists, otherPlaced
     case qualifierPassed, qualifierKnown
     case furthest(StageKind)
+    /// 0.39：最終結果が未入力の大会。
+    case unrecorded
 }
 
 /// 戦績のまとめの1つの数値に入った大会。数え方は giriTournamentSummary と同じ（件数が一致する）。
@@ -691,6 +696,7 @@ func giriTournamentSummaryEvents(_ events: [GiriEvent], metric: GiriSummaryMetri
     case .qualifierPassed: return counted.filter { $0.qualifierPassed == true }
     case .qualifierKnown: return counted.filter { $0.qualifierPassed != nil }
     case .furthest(let kind): return counted.filter { $0.furthestStageKind == kind }
+    case .unrecorded: return counted.filter { !$0.hasFinalResult }
     }
 }
 
