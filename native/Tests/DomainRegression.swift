@@ -2259,6 +2259,66 @@ struct DomainRegression {
             try check(october.drafts.count == 0, "an answer is not counted by when the note was made when its round has a deadline")
         }
 
+        // 0.40（Q18）以前の版が保存した、何もしていない終わった回の整理と、過去の回を日程から選ぶ（架空のサイトだけ）。
+        do {
+            let anchor = GiriDates.parse("2026-11-01T13:00:00Z") ?? Date()
+            func day(_ offset: Int) -> Date { addCalendarDays(anchor, offset) }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("GiriCleanupCycles-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var site = OnlineSite(id: "cleanup-site", name: "架空の毎週", recurrence: .weekly)
+            site.submissionDays = 7; site.votingDays = 3
+            applySiteTiming(.withVoting, to: &site, intervalDays: 7)
+            site.cycleSettings?.anchorStart = day(-30)
+            let store = GiriStore(directory: directory)
+            try store.saveOnlineSite(site)
+            guard let stored = store.onlineSiteById(site.id) else { throw GiriDataError.invalid("Missing cleanup site") }
+            func ended(_ descriptor: SiteCycleDescriptor) -> Bool { (descriptor.round.votingEnd ?? descriptor.round.submissionEnd ?? .distantFuture) <= day(0) }
+
+            // 以前の版と同じく、何もしていない回を保存しておく（終わった回と、まだ終わっていない回）。
+            func saveLegacy(_ descriptor: SiteCycleDescriptor) throws -> String {
+                var event = GiriEvent(title: site.name); event.onlineSiteId = site.id; event.cycleKey = descriptor.cycleKey
+                event.rounds = [descriptor.round]; event.isParticipating = false; event.sitePeriodKind = descriptor.kind
+                try store.saveEvent(event)
+                return event.id
+            }
+            let past = siteCycleDescriptors(stored, around: day(-23)).filter(ended)
+            let future = siteCycleDescriptors(stored, around: day(14)).filter { !ended($0) }
+            guard past.count >= 2, let upcoming = future.first else { throw GiriDataError.invalid("Missing cleanup rounds") }
+            let pastIDs = try past.map(saveLegacy)
+            let futureID = try saveLegacy(upcoming)
+            var noted = ThoughtNote(id: "cleanup-note", title: "お題", kind: .answers); noted.eventId = pastIDs[0]
+            try store.saveNote(noted)
+            if var memoEvent = store.events.first(where: { $0.id == pastIDs[1] }) { memoEvent.memo = "手で書いたメモ"; try store.saveEvent(memoEvent) }
+
+            let removed = try store.removeEmptyPastSiteCycles(now: day(0))
+            let kept = Set(GiriStore(directory: directory).events.map(\.id))
+            try check(removed == pastIDs.count - 2 && kept.contains(pastIDs[0]) && kept.contains(pastIDs[1]) && kept.contains(futureID)
+                      && pastIDs.dropFirst(2).allSatisfy { !kept.contains($0) }, "only empty ended rounds are removed; prompts, memos and upcoming rounds stay")
+            try store.setSitePaused(site.id, paused: true)
+            if past.count > 2 { _ = try saveLegacy(past[2]) }
+            try check(try store.removeEmptyPastSiteCycles(now: day(0)) == 0, "a paused site's rounds are left alone")
+            try store.setSitePaused(site.id, paused: false)
+            try store.ensureCurrentSiteCycles(now: day(0))
+            try check(past.count <= 2 || !GiriStore(directory: directory).events.contains { $0.cycleKey == past[2].cycleKey }, "opening the app tidies empty ended rounds")
+
+            // 日程から、まだ記録していない終わった回を新しい順に出す。参加すると候補から消える。
+            let choices = sitePastCycleChoices(stored, events: store.events, now: day(0))
+            try check(!choices.isEmpty && choices.allSatisfy(ended) && zip(choices, choices.dropFirst()).allSatisfy { ($0.start ?? .distantPast) >= ($1.start ?? .distantPast) },
+                      "past rounds are offered newest first and only when they have ended")
+            let joined = try store.createSiteCycle(site.id, descriptor: choices[0], join: true, now: day(0))
+            let after = sitePastCycleChoices(stored, events: store.events, now: day(0))
+            try check(joined.isActualParticipant, "a past round chosen from the schedule is joined")
+            try check(!after.contains { $0.cycleKey == choices[0].cycleKey || $0.start == choices[0].start },
+                      "a joined past round leaves the choices; choices \(choices.map(\.cycleKey)) after \(after.map(\.cycleKey))")
+            // 候補は12件までで、1件参加すると前の回が代わりに入る。参加した回以外の候補は、参加した後も残る。
+            let remaining = Set(choices.dropFirst().map(\.cycleKey))
+            let afterKeys = Set(after.map(\.cycleKey))
+            try check(remaining.isSubset(of: afterKeys) && after.count <= 12, "only the joined round leaves the choices: \(remaining.subtracting(afterKeys).sorted()) missing")
+            try check(Set(choices.compactMap(\.start)).count == choices.count, "the same round is offered once")
+            try check(sitePastCycleChoices(stored, events: store.events, now: day(0), limit: 1).count <= 1, "the number of choices is limited")
+        }
+
         // 0.25.1 the same person in both the participants and interested columns stays a participant.
         do {
             func cell(_ text: String, column: Int, row: Int) -> GiriOCRLine {

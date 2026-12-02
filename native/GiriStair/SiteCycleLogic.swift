@@ -2330,3 +2330,39 @@ func giriIsMonitoringCycle(_ event: GiriEvent) -> Bool {
         && event.status != .canceled && !event.hasCycleResult && !event.siteScheduleCustomized
         && event.tournamentResult == nil && event.standings.isEmpty
 }
+
+// MARK: - 0.40 過去の回を日程から選ぶ
+
+/// まだ記録していない（参加・見送りのない）終わった回を、サイトの日程から新しい順に出す。
+/// シーズンのあるサイトは今のシーズンの回だけ（前のシーズンは決まりが違うことがあるため、締切から追加する）。
+func sitePastCycleChoices(_ site: OnlineSite, events: [GiriEvent], now: Date = Date(), limit: Int = 12, calendar: Calendar = .current) -> [SiteCycleDescriptor] {
+    guard let settings = site.cycleSettings, limit > 0 else { return [] }
+    let interval = max(1, settings.intervalDays)
+    var byKey: [String: SiteCycleDescriptor] = [:]
+    for step in 0...(limit + 1) {
+        for descriptor in siteCycleDescriptors(site, around: addCalendarDays(now, -step * interval), calendar: calendar) {
+            guard let end = descriptor.round.votingEnd ?? descriptor.round.submissionEnd, end <= now else { continue }
+            byKey[descriptor.cycleKey] = descriptor
+        }
+    }
+    let seasonal = siteUsesSeasons(site)
+    let recorded = events.filter { $0.onlineSiteId == site.id && ($0.isActualParticipant || $0.siteSkipped) }
+    let values = byKey.values.filter { descriptor in
+        if seasonal && !siteSameSeason(descriptor.seasonID, descriptor.seasonName, settings.seasonID, settings.seasonName) { return false }
+        return !recorded.contains { event in
+            if event.cycleKey == descriptor.cycleKey { return true }
+            guard let start = descriptor.start, let other = event.effectiveRounds.first.flatMap({ $0.submissionStart ?? $0.votingStart }) else { return false }
+            return abs(other.timeIntervalSince(start)) < 3600
+        }
+    }
+    // 同じ回（1時間以内に始まる回）は、違う日の日程から出ても1つにする。
+    var unique: [SiteCycleDescriptor] = []
+    for descriptor in values.sorted(by: { ($0.start ?? .distantPast) > ($1.start ?? .distantPast) }) {
+        let duplicate = unique.contains { kept in
+            guard let a = kept.start, let b = descriptor.start else { return kept.cycleKey == descriptor.cycleKey }
+            return abs(a.timeIntervalSince(b)) < 3600
+        }
+        if !duplicate { unique.append(descriptor) }
+    }
+    return Array(unique.prefix(limit))
+}
