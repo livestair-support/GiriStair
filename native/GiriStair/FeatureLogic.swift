@@ -4285,9 +4285,12 @@ func giriLiveResultBoards(_ reading: GiriLiveResultReading) -> [(stage: String, 
     return stageOrder.enumerated().map { position, stage in
         let laterNames = Set(blocks.filter { stageOrder.dropFirst(position + 1).contains($0.stage) }.flatMap { $0.entries.map { playerSearchKey($0.name) } })
         let winnersFromStandings = Set(reading.standings.filter { $0.placement == 1 }.map { playerSearchKey($0.name) })
-        let boardBlocks = blocks.filter { $0.stage == stage }.map { block in
-            GiriBoardBlock(name: block.block.isEmpty ? stage : block.block, members: block.entries.map(\.name),
-                           winners: block.entries.map(\.name).filter { laterNames.contains(playerSearchKey($0)) || winnersFromStandings.contains(playerSearchKey($0)) })
+        let boardBlocks = blocks.filter { $0.stage == stage }.map { block -> GiriBoardBlock in
+            var value = GiriBoardBlock(name: block.block.isEmpty ? stage : block.block, members: block.entries.map(\.name),
+                                       winners: block.entries.map(\.name).filter { laterNames.contains(playerSearchKey($0)) || winnersFromStandings.contains(playerSearchKey($0)) })
+            // 0.40：読んだ点（お題ごとの点・合計）も組み合わせの記録に入れる（組の順位・通過の候補に使う）。
+            value.entries = block.entries.compactMap(giriBoardEntry(from:))
+            return value
         }
         return (stage, boardBlocks)
     }
