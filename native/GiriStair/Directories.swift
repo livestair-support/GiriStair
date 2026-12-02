@@ -370,8 +370,12 @@ struct GiriSiteDetail: View {
         let leagueTop = league.flatMap { rule?.leagueDetail($0, tag: isTag).topAnswerCount }
         let required = leagueTop ?? (rule?.scoring == .topRequired ? rule?.requiredAnswerCount : nil)
         let totals = giriSeasonTotals(siteID: site.id, seasonID: seasonID, seasonName: seasonName, events: store.events, notes: store.notes,
-                                      requiredAnswerCount: required)
+                                      requiredAnswerCount: required, scoring: rule?.scoringSteps)
         if let rule { seasonTotalRow("ルール", rule.displayName) }
+        // 0.40：ルールで計算の手順を決めている時は、その手順での成績も出す。
+        if let steps = rule?.scoringSteps, let score = totals.ruleScore {
+            seasonTotalRow("ルールの計算", giriScoringValueText(score, steps) + "（\(totals.ruleScoreCount)件）")
+        }
         if isTag, let tag = rule?.tagDivision {
             seasonTotalRow(tag.name, seasonPartners.map { $0.cycles > 0 ? "\($0.name)（\($0.cycles)回）" : $0.name }.joined(separator: "・"))
         }

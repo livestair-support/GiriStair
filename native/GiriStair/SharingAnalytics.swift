@@ -326,3 +326,68 @@ func giriAnalyticsOrganizers(_ events: [GiriEvent]) -> [String] {
     }
     return counts.values.sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }.map(\.name)
 }
+
+// MARK: - 0.40 お題・回答の月別（docs/architecture/06_analytics.md §7 グラフ）
+
+/// 種類ごとの月別の件数（作ったお題・使用・提出など）。年を選んだ時はその年の12か月、全期間は記録のある年すべて。
+struct GiriMonthlyDateSeries: Equatable {
+    struct Value: Equatable, Identifiable {
+        let date: Date
+        let name: String
+        let count: Int
+        var id: String { name + ":" + String(date.timeIntervalSince1970) }
+    }
+    let months: [Date]
+    let values: [Value]
+    /// 月・種類ごとの最大（棒を並べるので積み上げない）。
+    let maximum: Int
+    let start: Date
+    let end: Date
+    var isEmpty: Bool { maximum == 0 }
+}
+
+func giriMonthlyDateSeries(_ groups: [(name: String, dates: [Date])], year: Int? = nil, calendar: Calendar = .current, now: Date = Date()) -> GiriMonthlyDateSeries {
+    let allDates = groups.flatMap { $0.dates }
+    let years = allDates.map { calendar.component(.year, from: $0) }
+    let currentYear = calendar.component(.year, from: now)
+    let selectedYear = year.flatMap { $0 > 0 ? $0 : nil }
+    let firstYear = selectedYear ?? years.min() ?? currentYear
+    let lastYear = selectedYear ?? years.max() ?? currentYear
+    let start = calendar.date(from: DateComponents(year: firstYear, month: 1, day: 1)) ?? now
+    let end = calendar.date(byAdding: .year, value: lastYear - firstYear + 1, to: start) ?? start
+    var months: [Date] = []
+    var cursor = start
+    while cursor < end {
+        months.append(cursor)
+        guard let next = calendar.date(byAdding: .month, value: 1, to: cursor), next > cursor else { break }
+        cursor = next
+    }
+    var values: [GiriMonthlyDateSeries.Value] = []
+    var maximum = 0
+    for group in groups {
+        var counts: [Date: Int] = [:]
+        for date in group.dates where date >= start && date < end {
+            guard let month = calendar.dateInterval(of: .month, for: date)?.start else { continue }
+            counts[month, default: 0] += 1
+        }
+        maximum = max(maximum, counts.values.max() ?? 0)
+        values += months.map { GiriMonthlyDateSeries.Value(date: $0, name: group.name, count: counts[$0] ?? 0) }
+    }
+    return GiriMonthlyDateSeries(months: months, values: values, maximum: maximum, start: start, end: end)
+}
+
+/// お題・回答の月別に使う日付：作ったお題（作成日）・使用（使った日）・提出（回の締切。形式を選んだ時はその形式だけ）。
+func giriPromptAnswerMonthlyGroups(_ notes: [ThoughtNote], events: [GiriEvent], format: EventFormat?) -> [(name: String, dates: [Date])] {
+    let created = notes.filter(\.isOwnPrompt).map(\.createdAt)
+    let uses = notes.filter(\.isOwnPrompt).flatMap { note in note.usedPromptUses.compactMap { giriPromptUseDate($0, events: events) } }
+    var submitted: [Date] = []
+    for note in notes where note.kind == .answers {
+        let event = note.eventId.flatMap { id in events.first { $0.id == id } }
+        if let format, note.effectiveFormat(event: event) != format { continue }
+        let count = note.ownAnswerRecords.filter { $0.isSubmitted && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        guard count > 0 else { continue }
+        let date = giriAnswerAnalyticsDate(note, events: events)
+        submitted += Array(repeating: date, count: count)
+    }
+    return [("作ったお題", created), ("使用", uses), ("提出", submitted)]
+}

@@ -124,13 +124,30 @@ extension GiriScoring {
     }
 }
 
+/// 計算に使う 1 つの値の元（回答、またはシーズンの回の記録）。
+struct GiriScoreInput: Equatable {
+    var points: Double? = nil
+    var voterCount: Int? = nil
+    var pointsPerVoter: Double? = nil
+    var voteRate: Double? = nil
+    func value(_ kind: GiriScoreValue) -> Double? {
+        let raw: Double?
+        switch kind {
+        case .perVoter: raw = pointsPerVoter
+        case .points: raw = points
+        case .voteRate: raw = voteRate
+        }
+        return raw.flatMap { $0.isFinite ? $0 : nil }
+    }
+}
+
+extension AnswerRecord {
+    var scoreInput: GiriScoreInput { GiriScoreInput(points: points, voterCount: voterCount, pointsPerVoter: pointsPerVoter, voteRate: voteRate) }
+}
+
 /// 回答の値（分からない時は nil）。
 func giriScoreValue(_ answer: AnswerRecord, _ kind: GiriScoreValue) -> Double? {
-    switch kind {
-    case .perVoter: return answer.pointsPerVoter
-    case .points: return answer.points.flatMap { $0.isFinite ? $0 : nil }
-    case .voteRate: return answer.voteRate
-    }
+    answer.scoreInput.value(kind)
 }
 
 /// 手順で計算した値と、値のあったお題の数。値のある回答が1つもなければ total は nil。
@@ -143,12 +160,17 @@ struct GiriScoreResult: Equatable {
 
 /// お題ごとの提出回答（prompts）を手順で計算する。
 func giriScore(_ prompts: [[AnswerRecord]], scoring: GiriScoring) -> GiriScoreResult {
+    giriScore(inputs: prompts.map { $0.map(\.scoreInput) }, scoring: scoring)
+}
+
+/// お題（またはシーズンの回）ごとの値の元を手順で計算する。
+func giriScore(inputs prompts: [[GiriScoreInput]], scoring: GiriScoring) -> GiriScoreResult {
     let kind = scoring.valueKind
     var items: [(value: Double, weight: Double)] = []
     var scored = 0
     for answers in prompts {
-        let values = answers.compactMap { answer -> (value: Double, weight: Double)? in
-            giriScoreValue(answer, kind).map { (value: $0, weight: Double(answer.voterCount ?? 0)) }
+        let values = answers.compactMap { input -> (value: Double, weight: Double)? in
+            input.value(kind).map { (value: $0, weight: Double(input.voterCount ?? 0)) }
         }
         guard !values.isEmpty else { continue }
         scored += 1
@@ -183,6 +205,11 @@ func giriScore(_ prompts: [[AnswerRecord]], scoring: GiriScoring) -> GiriScoreRe
     }
     if let bonus = scoring.bonus { total += bonus }
     return GiriScoreResult(total: total, scoredPrompts: scored, countedValues: chosen.count)
+}
+
+/// 計算した値の表示（得票率は「%」、それ以外は小数2桁）。
+func giriScoringValueText(_ value: Double, _ scoring: GiriScoring) -> String {
+    scoring.valueKind == .voteRate ? value.formatted(.number.precision(.fractionLength(0...1))) + "%" : giriScoreText(value)
 }
 
 // MARK: - 0.40 審査の分け方（§6-2：方式・単位・配点のメモ）

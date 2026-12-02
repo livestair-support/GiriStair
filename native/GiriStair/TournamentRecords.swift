@@ -334,6 +334,8 @@ extension GiriAdvanceClause {
     var pickValue: GiriAdvancePick { GiriAdvancePick(rawValue: pick) ?? .manual }
     var roundingValue: GiriAdvanceRounding { GiriAdvanceRounding(rawValue: rounding) ?? .ceil }
     var toRepechage: Bool { destination == "repechage" }
+    /// 0.40：進む先に選んだ段階（GiriRuleStage.id）。空・敗者復活の時は nil。
+    var destinationStageID: String? { destination.isEmpty || toRepechage ? nil : destination }
 
     /// 割合から人数を出す（端数は決めた方法で。0 人にはしない）。
     func fractionCount(of total: Int) -> Int? {
@@ -364,8 +366,12 @@ extension GiriAdvanceClause {
 }
 
 /// 通過の条件をつないだ説明（「各組の上位1人＋それ以外の全体の上位2人」）。
-func giriAdvanceClausesText(_ clauses: [GiriAdvanceClause]) -> String? {
-    let texts = clauses.map(\.text)
+/// 0.40：進む先に段階を選んだ条件は、その段階の名前を付ける（「各組の1位（決勝へ）」）。
+func giriAdvanceClausesText(_ clauses: [GiriAdvanceClause], stageNames: [String: String] = [:]) -> String? {
+    let texts = clauses.map { clause -> String in
+        guard let id = clause.destinationStageID, let name = stageNames[id] else { return clause.text }
+        return clause.text + "（" + name + "へ）"
+    }
     return texts.isEmpty ? nil : texts.joined(separator: "＋")
 }
 
@@ -373,6 +379,16 @@ func giriAdvanceClausesText(_ clauses: [GiriAdvanceClause]) -> String? {
 /// 組が 2 つ以上ある時は組の中か全体か分からないので推測しない（タイマンの対戦だけの段階は勝った人）。
 func giriEffectiveAdvanceClauses(_ ruleStage: GiriRuleStage?, stage: ResultStage, board: GiriStageBoard?) -> [GiriAdvanceClause] {
     if let ruleStage, !ruleStage.advanceClauses.isEmpty { return ruleStage.advanceClauses }
+    // 0.40：周ごとの組がある段階（回の合計・平均で順位を決める段階）は、上位○人・割合を段階全体の条件にする。
+    if (board?.blocks ?? []).contains(where: { $0.roundID != nil }) {
+        if let count = ruleStage?.advanceCount ?? stage.advanceCount {
+            return [GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.top.rawValue, count: count)]
+        }
+        if let fraction = ruleStage?.advanceFraction, giriFraction(fraction) != nil {
+            return [GiriAdvanceClause(scope: GiriAdvanceScope.overall.rawValue, pick: GiriAdvancePick.topFraction.rawValue, fraction: fraction)]
+        }
+        return []
+    }
     let blocks = (board?.blocks ?? []).filter { $0.roundID == nil && !$0.members.isEmpty }
     if !blocks.isEmpty && blocks.allSatisfy({ $0.members.count == 2 }) && (ruleStage?.advanceCount ?? stage.advanceCount ?? 1) <= blocks.count {
         return [GiriAdvanceClause(scope: GiriAdvanceScope.match.rawValue, pick: GiriAdvancePick.winner.rawValue)]
@@ -421,14 +437,16 @@ struct GiriAdvanceEvaluation: Equatable {
 
 /// 組み合わせの点（または公式の順位）と通過の条件から、通過・敗退の候補を出す。
 /// 条件は上から順に当てはめ、全部の条件を決められた時だけ、残りの人を敗退にする。
-/// 周ごとの組がある段階は、周の合計で決まるため候補を出さない。
-func giriAdvanceCandidates(_ board: GiriStageBoard, clauses: [GiriAdvanceClause]) -> GiriAdvanceEvaluation {
+/// 0.40：周ごとの組がある段階は、周の合計（lapRanking が "average" の時は平均）で、段階全体を 1 つの組として決める。
+func giriAdvanceCandidates(_ board: GiriStageBoard, clauses: [GiriAdvanceClause], lapRanking: String = "") -> GiriAdvanceEvaluation {
     var evaluation = GiriAdvanceEvaluation()
     let blocks = board.blocks.filter { !$0.members.isEmpty }
     guard !clauses.isEmpty, !blocks.isEmpty else { return evaluation }
     guard blocks.allSatisfy({ $0.roundID == nil }) else {
-        evaluation.notes.append("周ごとの組がある段階は、通過を手で入れます。")
-        return evaluation
+        var lapEvaluation = giriAdvanceCandidates(giriLapTotalBoard(board, average: lapRanking == "average"), clauses: clauses)
+        let note = lapRanking == "average" ? "周の平均で決めています。" : "周の合計で決めています。"
+        if !lapEvaluation.notes.contains(note) { lapEvaluation.notes.insert(note, at: 0) }
+        return lapEvaluation
     }
     struct Entrant { var key: String; var name: String; var block: Int; var total: Double?; var placement: Int? }
     let entrants: [Entrant] = blocks.enumerated().flatMap { offset, block in
@@ -503,6 +521,28 @@ func giriAdvanceCandidates(_ board: GiriStageBoard, clauses: [GiriAdvanceClause]
     }
     evaluation.isComplete = complete
     return evaluation
+}
+
+/// 0.40：周ごとの組の点を人ごとに合計（または平均）して、段階全体を 1 つの組にする。どれかの周の点が分からない人は合計なし。
+func giriLapTotalBoard(_ board: GiriStageBoard, average: Bool) -> GiriStageBoard {
+    var names: [String] = []
+    var totals: [String: [Double?]] = [:]
+    for block in board.blocks {
+        for entry in giriBoardEntries(block) {
+            let key = playerSearchKey(entry.name)
+            if totals[key] == nil { names.append(entry.name) }
+            totals[key, default: []].append(entry.effectiveTotal)
+        }
+    }
+    let entries = names.compactMap { name -> GiriBoardEntry? in
+        let values = totals[playerSearchKey(name)] ?? []
+        guard !values.isEmpty, values.allSatisfy({ $0 != nil }) else { return nil }
+        let sum = values.compactMap { $0 }.reduce(0, +)
+        var entry = GiriBoardEntry(name: name)
+        entry.total = average ? sum / Double(values.count) : sum
+        return entry
+    }
+    return GiriStageBoard(id: board.id, blocks: [GiriBoardBlock(name: "全体", members: names, entries: entries)])
 }
 
 /// 候補を、結果をまだ入れていない人にだけ入れる（手で入れた結果は変えない）。勝ち上がりも合わせる。
@@ -675,4 +715,10 @@ func giriBoardFillingEntries(_ blocks: [GiriBoardBlock], from read: [GiriBoardBl
         }
         return giriBoardNormalizedEntries(value)
     }
+}
+
+/// 0.40：進む先に選べる段階（ルールの段階の ID と名前）。
+struct GiriStageChoice: Identifiable, Hashable {
+    var id: String
+    var name: String
 }

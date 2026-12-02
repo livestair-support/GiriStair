@@ -1114,6 +1114,8 @@ struct GiriRule: Codable, Equatable, Identifiable {
     var tagDivision: GiriRuleTagDivision? = nil
     /// 0.28：大会の途中でメンバーが変わる（段階ごとに増やせる・入れ替えられる）。
     var hasMemberChanges: Bool = false
+    /// 0.40：シーズン（通常サイト）の成績の計算の手順（Scoring.swift）。nil は scoring（今の順位の決め方）だけ。
+    var scoringSteps: GiriScoring? = nil
     var specialPlans: [GiriRuleSpecialPlan] = []
     // 生大喜利
     var tournamentFormat: TournamentFormat = .individual
@@ -1184,6 +1186,7 @@ extension GiriRule {
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, scope, memo, scoring, requiredAnswerCount, submissionDays, votingDays, nextPrompt, intervalDays, regularCycleCount, advanceCount, leagues, specialPlans, tournamentFormat, knockout, judging, stages, updatedAt
         case leagueDetails, advanceFraction, tieBreak, voteBonusPoints, teamAnswerStyle, entryDays, capacity, entryNote, tagDivision, hasMemberChanges
+        case scoringSteps
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1215,6 +1218,7 @@ extension GiriRule {
         entryNote = try c.decodeIfPresent(String.self, forKey: .entryNote) ?? ""
         tagDivision = try c.decodeIfPresent(GiriRuleTagDivision.self, forKey: .tagDivision)
         hasMemberChanges = try c.decodeIfPresent(Bool.self, forKey: .hasMemberChanges) ?? false
+        scoringSteps = try c.decodeIfPresent(GiriScoring.self, forKey: .scoringSteps)
         specialPlans = try c.decodeIfPresent([GiriRuleSpecialPlan].self, forKey: .specialPlans) ?? []
         tournamentFormat = (try? c.decodeIfPresent(TournamentFormat.self, forKey: .tournamentFormat)) ?? .individual
         knockout = try c.decodeIfPresent(Bool.self, forKey: .knockout) ?? false
@@ -1251,6 +1255,7 @@ extension GiriRule {
         if !entryNote.isEmpty { try c.encode(entryNote, forKey: .entryNote) }
         try c.encodeIfPresent(tagDivision, forKey: .tagDivision)
         if hasMemberChanges { try c.encode(true, forKey: .hasMemberChanges) }
+        try c.encodeIfPresent(scoringSteps, forKey: .scoringSteps)
         try c.encode(specialPlans, forKey: .specialPlans)
         try c.encode(tournamentFormat, forKey: .tournamentFormat)
         try c.encode(knockout, forKey: .knockout)

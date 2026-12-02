@@ -274,6 +274,21 @@ struct GiriRuleEditor: View {
                 Stepper("規定回答数　\(draft.requiredAnswerCount ?? 8)回答",
                         value: Binding(get: { draft.requiredAnswerCount ?? 8 }, set: { draft.requiredAnswerCount = $0 }), in: 1...200)
             }
+            // 0.40：通常サイトのシーズンの成績を、計算の手順でも出す（今の平均は今までどおり出す）。
+            if !isTournament && draft.kind == .online {
+                Toggle(isOn: Binding(get: { draft.scoringSteps != nil }, set: { (on: Bool) in
+                    if on {
+                        var steps = GiriScoring(); steps.value = GiriScoreValue.voteRate.rawValue; steps.combine = GiriScoreCombine.mean.rawValue
+                        draft.scoringSteps = steps
+                    } else {
+                        draft.scoringSteps = nil
+                    }
+                })) { GiriEditorLabel("計算の手順を決める") }
+                .tint(AppSectionAccent.ticket)
+                if draft.scoringSteps != nil {
+                    GiriScoringRows(scoring: Binding(get: { draft.scoringSteps ?? GiriScoring() }, set: { draft.scoringSteps = $0 }), accent: AppSectionAccent.ticket)
+                }
+            }
             // 0.24：上位○人が勝ち抜け（記録用。自動では判定しない）。0.27：割合（上位半数など）でも決められる。
             GiriAdvanceRows(count: $draft.advanceCount, fraction: $draft.advanceFraction, accent: AppSectionAccent.ticket, title: isTournament ? "勝ち抜け" : "シーズンの勝ち抜け")
             HStack(spacing: 12) {
@@ -761,7 +776,8 @@ struct GiriRuleEditor: View {
             GiriAdvanceRows(count: stage.advanceCount, fraction: stage.advanceFraction, accent: AppSectionAccent.ticket, title: "勝ち抜け")
                 .padding(.leading, 40)
         }
-        GiriAdvanceClauseRows(stage: stage, accent: AppSectionAccent.ticket)
+        GiriAdvanceClauseRows(stage: stage, accent: AppSectionAccent.ticket,
+                              destinations: draft.stages.filter { $0.id != stage.wrappedValue.id }.map { GiriStageChoice(id: $0.id, name: $0.displayName) })
             .padding(.leading, 40)
         HStack(spacing: 12) {
             GiriEditorLabel("ほかの条件")
@@ -985,6 +1001,8 @@ struct GiriScoringRows: View {
 struct GiriAdvanceClauseRows: View {
     @Binding var stage: GiriRuleStage
     let accent: Color
+    /// 0.40：進む先に選べるほかの段階（シードで決勝へ、など）。
+    var destinations: [GiriStageChoice] = []
 
     var body: some View {
         if stage.advanceClauses.isEmpty {
@@ -1056,6 +1074,7 @@ struct GiriAdvanceClauseRows: View {
         Picker(selection: item.destination) {
             Text("次の段階").tag("")
             Text("敗者復活").tag("repechage")
+            ForEach(destinations) { (destination: GiriStageChoice) in Text(destination.name + "へ").tag(destination.id) }
         } label: { GiriEditorLabel("進む先") }
         .pickerStyle(.menu).tint(Color.primary)
         // 0.40：境目が同点の時の決め方（メモ。候補では同点の人は決めずに残す）。
