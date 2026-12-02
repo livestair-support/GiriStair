@@ -994,6 +994,11 @@ struct GiriRuleStage: Codable, Equatable, Identifiable {
     var rankBy: String = ""
     /// 0.38：詳しい通過の条件（上から順に「または」でつなぐ）。空の時は advanceCount・advanceFraction を使う。
     var advanceClauses: [GiriAdvanceClause] = []
+    /// 0.40：審査の単位（お題ごとに投票するか）と配点のメモ。
+    var votesPerPrompt: Bool = false
+    var judgingNote: String = ""
+    /// 0.40：ネットの大会の段階の得点の計算の手順（なければ回答の点の合計）。
+    var scoringSteps: GiriScoring? = nil
 }
 
 /// 0.32：回が何回かある段階の順位の決め方。
@@ -1006,7 +1011,7 @@ let giriRuleMemberChanges: [(value: String, title: String)] = [("add", "メン�
 let giriRuleStageLineups = ["横並び", "タイマン（1対1）", "グループ対戦", "リーグ（総当たり）", "お題ごとに勝ち抜け"]
 
 extension GiriRuleStage {
-    private enum CodingKeys: String, CodingKey { case id, name, kind, lineup, judging, promptCount, advanceCount, advanceFraction, advanceNote, memberChange, memberChangeCount, roundCount, rankBy, advanceClauses }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, lineup, judging, promptCount, advanceCount, advanceFraction, advanceNote, memberChange, memberChangeCount, roundCount, rankBy, advanceClauses, votesPerPrompt, judgingNote, scoringSteps }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
@@ -1023,6 +1028,9 @@ extension GiriRuleStage {
         roundCount = try c.decodeIfPresent(Int.self, forKey: .roundCount)
         rankBy = try c.decodeIfPresent(String.self, forKey: .rankBy) ?? ""
         advanceClauses = try c.decodeIfPresent([GiriAdvanceClause].self, forKey: .advanceClauses) ?? []
+        votesPerPrompt = try c.decodeIfPresent(Bool.self, forKey: .votesPerPrompt) ?? false
+        judgingNote = try c.decodeIfPresent(String.self, forKey: .judgingNote) ?? ""
+        scoringSteps = try c.decodeIfPresent(GiriScoring.self, forKey: .scoringSteps)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1040,6 +1048,9 @@ extension GiriRuleStage {
         if let roundCount, roundCount > 1 { try c.encode(roundCount, forKey: .roundCount) }
         if !rankBy.isEmpty { try c.encode(rankBy, forKey: .rankBy) }
         if !advanceClauses.isEmpty { try c.encode(advanceClauses, forKey: .advanceClauses) }
+        if votesPerPrompt { try c.encode(true, forKey: .votesPerPrompt) }
+        if !judgingNote.isEmpty { try c.encode(judgingNote, forKey: .judgingNote) }
+        try c.encodeIfPresent(scoringSteps, forKey: .scoringSteps)
     }
     /// 0.32：段階の名前（空なら種類の名前）。
     var displayName: String {
@@ -1524,6 +1535,13 @@ func giriFillingStage(_ stage: ResultStage, from ruleStage: GiriRuleStage) -> Re
     if value.promptCount == nil { value.promptCount = ruleStage.promptCount }
     if value.advanceCount == nil { value.advanceCount = ruleStage.advanceCount }
     if value.kind == nil, let kind = ruleStage.stageKind, kind != giriInferredStageKind(value.name) { value.kind = kind }
+    // 0.40：配点のメモ・お題ごとの投票（点をまだ入れていない時）・得点の計算の手順（競い方を決めていない時）。
+    if value.judgingNote.isEmpty { value.judgingNote = ruleStage.judgingNote }
+    if ruleStage.votesPerPrompt && !value.votesPerPrompt && value.points == nil
+        && value.laps.allSatisfy({ $0.points.allSatisfy { $0 == nil } }) { value.votesPerPrompt = true }
+    if value.scoringSteps == nil && value.scoring == nil, let steps = ruleStage.scoringSteps {
+        if let preset = steps.preset { value.scoring = preset } else { value.scoringSteps = steps }
+    }
     // 0.38：どのルールの段階かを ID で結ぶ（入力の値ではないので、いつも合わせる）。
     value.ruleStageID = ruleStage.id
     return value
@@ -1905,6 +1923,9 @@ func giriAddingRuleStages(_ rule: GiriRule, to stages: [ResultStage]) -> [Result
         var stage = ResultStage()
         stage.name = item.name
         stage.ruleStageID = item.stage.id
+        stage.judgingNote = item.stage.judgingNote
+        stage.votesPerPrompt = item.stage.votesPerPrompt
+        if let steps = item.stage.scoringSteps { if let preset = steps.preset { stage.scoring = preset } else { stage.scoringSteps = steps } }
         stage.kind = item.stage.stageKind
         stage.lineup = item.stage.lineup
         stage.judging = item.stage.judging
@@ -1950,6 +1971,9 @@ func giriRuleStageResults(_ rule: GiriRule) -> [ResultStage] {
         var stage = ResultStage()
         stage.name = item.name
         stage.ruleStageID = item.id
+        stage.judgingNote = item.judgingNote
+        stage.votesPerPrompt = item.votesPerPrompt
+        if let steps = item.scoringSteps { if let preset = steps.preset { stage.scoring = preset } else { stage.scoringSteps = steps } }
         stage.kind = item.stageKind
         stage.lineup = item.lineup
         stage.judging = item.judging

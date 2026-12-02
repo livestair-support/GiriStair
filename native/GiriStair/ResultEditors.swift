@@ -1944,6 +1944,8 @@ struct GiriStageEditor: View {
                         if !stage.judging.isEmpty && !Self.judgings.contains(stage.judging) { Text(stage.judging).tag(stage.judging) }
                     } label: { GiriEditorLabel("審査方法") }
                     .pickerStyle(.menu).tint(.primary)
+                    // 0.40：配点のメモ（「3票振り分け」など）。
+                    textRow("配点", placeholder: "例：3票振り分け", text: $stage.judgingNote)
                     GiriNamesField(title: "同じ組の人・対戦相手（任意）", names: $stage.opponents, priorityNames: namePriority)
                 }
             }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
@@ -1976,6 +1978,18 @@ struct GiriStageEditor: View {
             }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
     }
 
+    /// 0.40：競い方の選択（今の2つ、または詳しく決めた手順）。詳しく決めた手順がプリセットと同じなら今の競い方で保存する。
+    private var scoringChoice: Binding<String> {
+        Binding(get: { stage.scoringSteps == nil ? (stage.scoring ?? .total).rawValue : "custom" }, set: { (value: String) in
+            if let preset = StageScoring(rawValue: value) {
+                stage.scoring = preset
+                stage.scoringSteps = nil
+            } else if stage.scoringSteps == nil {
+                stage.scoringSteps = stage.effectiveScoring
+            }
+        })
+    }
+
     /// ネット大喜利：競い方と通過ラインから、合計と残りのお題で必要な点を出す。
     private var onlineTotalsSection: some View {
         let summary = giriStageScoreSummary(event: event, stage: stage, notes: answerNotes)
@@ -1984,10 +1998,16 @@ struct GiriStageEditor: View {
                                 infoTitle: "ネットの集計について",
                                 infoMessage: "提出した回答の「得点÷投票人数」（1人あたりの点）を合計します。通過ラインを入れると、残りのお題で必要な点を計算します。")
                 .listRowSeparator(.hidden)
-            Picker(selection: Binding(get: { stage.scoring ?? .total }, set: { stage.scoring = $0 })) {
-                ForEach(StageScoring.allCases) { Text($0.title).tag($0) }
+            // 0.40：今の2つの競い方のほか、得点の計算の手順を詳しく決められる（Scoring.swift）。
+            Picker(selection: scoringChoice) {
+                ForEach(StageScoring.allCases) { Text($0.title).tag($0.rawValue) }
+                Text("詳しく決める").tag("custom")
             } label: { GiriEditorLabel("競い方") }
             .pickerStyle(.menu).tint(.primary)
+            if stage.scoringSteps != nil {
+                GiriScoringRows(scoring: Binding(get: { stage.scoringSteps ?? GiriScoring() }, set: { stage.scoringSteps = $0 }),
+                                accent: AppSectionAccent.artist)
+            }
             HStack {
                 GiriEditorLabel("通過ライン")
                 Spacer(minLength: 8)

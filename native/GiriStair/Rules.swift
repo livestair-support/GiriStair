@@ -700,8 +700,36 @@ struct GiriRuleEditor: View {
         HStack(spacing: 12) {
             GiriEditorLabel("審査方法")
             TextField("大会と同じ", text: stage.judging).multilineTextAlignment(.trailing)
+            Menu {
+                ForEach(giriJudgingMethods, id: \.self) { method in Button(method) { stage.wrappedValue.judging = method } }
+            } label: { Image(systemName: "list.bullet.circle").font(.body) }
+            .accessibilityLabel("審査方法を選ぶ")
+            .tint(accentActionColor)
         }
         .padding(.leading, 40)
+        // 0.40：審査の単位（お題ごとに投票するか）と配点のメモ（docs/architecture/04_competition_rules.md §6-2）。
+        Toggle(isOn: stage.votesPerPrompt) { GiriEditorLabel("お題ごとに投票") }
+            .tint(AppSectionAccent.ticket)
+            .padding(.leading, 40)
+        HStack(spacing: 12) {
+            GiriEditorLabel("配点")
+            TextField("例：3票振り分け", text: stage.judgingNote).multilineTextAlignment(.trailing)
+        }
+        .padding(.leading, 40)
+        // 0.40：ネットの大会の段階の得点の計算（回答の点の合計・お題ごとに高い方・詳しく決める）。
+        if draft.kind == .online {
+            Picker(selection: ruleScoringChoice(stage)) {
+                ForEach(StageScoring.allCases) { Text($0.title).tag($0.rawValue) }
+                Text("詳しく決める").tag("custom")
+            } label: { GiriEditorLabel("競い方") }
+            .pickerStyle(.menu).tint(Color.primary)
+            .padding(.leading, 40)
+            if let steps = stage.wrappedValue.scoringSteps, steps.preset == nil {
+                GiriScoringRows(scoring: Binding(get: { stage.wrappedValue.scoringSteps ?? GiriScoring() }, set: { stage.wrappedValue.scoringSteps = $0 }),
+                                accent: AppSectionAccent.ticket)
+                    .padding(.leading, 40)
+            }
+        }
         // 0.32：「予選1回戦〜3回戦」のように、この段階を何回やるか。大会に選ぶと「予選1回戦」などの回を作る。
         Stepper(value: Binding(get: { stage.wrappedValue.roundCount ?? 1 }, set: { stage.wrappedValue.roundCount = $0 <= 1 ? nil : $0 }), in: 1...20) {
             HStack(spacing: 4) {
@@ -767,6 +795,24 @@ struct GiriRuleEditor: View {
         .font(.subheadline)
         .tint(accentActionColor)
         .padding(.leading, 40)
+    }
+
+    /// 0.40：ルールの段階の競い方（回答の点の合計は書かない・お題ごとに高い方・詳しく決める）。
+    private func ruleScoringChoice(_ stage: Binding<GiriRuleStage>) -> Binding<String> {
+        Binding<String>(get: {
+            guard let steps = stage.wrappedValue.scoringSteps else { return StageScoring.total.rawValue }
+            return steps.preset?.rawValue ?? "custom"
+        }, set: { (value: String) in
+            if let preset = StageScoring(rawValue: value) {
+                stage.wrappedValue.scoringSteps = preset == .total ? nil : GiriScoring(preset)
+            } else if stage.wrappedValue.scoringSteps?.preset != nil || stage.wrappedValue.scoringSteps == nil {
+                // 詳しく決める時は、プリセットと区別できるよう「上位3つ」から始める。
+                var custom = stage.wrappedValue.scoringSteps ?? GiriScoring()
+                custom.select = GiriScoreSelect.top.rawValue
+                custom.selectCount = custom.selectCount ?? 3
+                stage.wrappedValue.scoringSteps = custom
+            }
+        })
     }
 
     private func stageTitle(_ stage: GiriRuleStage) -> String {
@@ -884,6 +930,53 @@ struct GiriAdvanceRows: View {
                 ForEach(giriAdvanceFractions, id: \.value) { Text("上位" + $0.title).tag($0.value) }
             } label: { GiriEditorLabel("割合") }
             .pickerStyle(.menu).tint(Color.primary)
+        }
+    }
+}
+
+/// 0.40：得点の計算の手順（回答の値 → お題ごと → 選ぶ → まとめる → 加算）。docs/architecture/04_competition_rules.md §6-3。
+struct GiriScoringRows: View {
+    @Binding var scoring: GiriScoring
+    let accent: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            GiriEditorLabel("計算")
+            AppInfoButton(title: "得点の計算", message: "回答の値を、お題ごとにまとめ、数えるものを選んで、合計か平均にします。順番が違えば別のルールです。",
+                          tintColor: accent)
+            Spacer(minLength: 8)
+            Text(scoring.text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        Picker(selection: $scoring.value) {
+            ForEach(GiriScoreValue.allCases) { (item: GiriScoreValue) in Text(item.title).tag(item.rawValue) }
+        } label: { GiriEditorLabel("回答の値") }
+        .pickerStyle(.menu).tint(Color.primary)
+        Picker(selection: $scoring.perPrompt) {
+            ForEach(GiriScorePerPrompt.allCases) { (item: GiriScorePerPrompt) in Text(item.title).tag(item.rawValue) }
+        } label: { GiriEditorLabel("お題ごと") }
+        .pickerStyle(.menu).tint(Color.primary)
+        Picker(selection: $scoring.select) {
+            ForEach(GiriScoreSelect.allCases) { (item: GiriScoreSelect) in Text(item.title).tag(item.rawValue) }
+        } label: { GiriEditorLabel("数えるもの") }
+        .pickerStyle(.menu).tint(Color.primary)
+        if scoring.selectKind != .all {
+            Stepper(value: Binding(get: { scoring.selectCount ?? 3 }, set: { (value: Int) in scoring.selectCount = value }), in: 1...100) {
+                HStack {
+                    GiriEditorLabel("数")
+                    Spacer(minLength: 8)
+                    Text("\(scoring.selectCount ?? 3)つ").font(.subheadline).monospacedDigit()
+                }
+            }
+        }
+        Picker(selection: $scoring.combine) {
+            ForEach(GiriScoreCombine.allCases) { (item: GiriScoreCombine) in Text(item.title).tag(item.rawValue) }
+        } label: { GiriEditorLabel("まとめ方") }
+        .pickerStyle(.menu).tint(Color.primary)
+        HStack(spacing: 8) {
+            GiriEditorLabel("加算")
+            Spacer(minLength: 8)
+            TextField("なし", value: $scoring.bonus, format: .number)
+                .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 100)
         }
     }
 }

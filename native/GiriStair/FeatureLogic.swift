@@ -320,15 +320,21 @@ func giriStageScoreSummary(event: GiriEvent, stage: ResultStage, notes: [Thought
         guard note.eventId == event.id, note.kind == .answers else { return false }
         return roundIDs.contains(note.roundId ?? "legacy")
     }
+    // 0.40：得点の計算の手順（今の競い方はそのプリセット。Scoring.swift）。
+    let scoring = stage.effectiveScoring
+    var prompts: [[AnswerRecord]] = []
     for note in promptNotes {
-        let values = note.submittedAnswers.compactMap(\.pointsPerVoter)
-        guard !values.isEmpty else { continue }
-        summary.total += stage.scoring == .bestPerPrompt ? (values.max() ?? 0) : values.reduce(0, +)
-        summary.scoredPrompts += 1
+        let submitted = note.submittedAnswers
+        guard submitted.contains(where: { giriScoreValue($0, scoring.valueKind) != nil }) else { continue }
+        prompts.append(submitted)
         scoredRounds.insert(note.roundId ?? "legacy")
     }
+    let result = giriScore(prompts, scoring: scoring)
+    summary.total = result.total ?? 0
+    summary.scoredPrompts = result.scoredPrompts
     summary.remainingPrompts = rounds.filter { !scoredRounds.contains($0.id) }.count
-    if let border = stage.borderScore {
+    // 平均で決まる手順は、通過ラインまでの残りを出さない（残りのお題の点で平均がどう動くか決まらないため）。
+    if scoring.addsUp, let border = stage.borderScore {
         let needed = max(0, border - summary.total)
         summary.neededTotal = needed
         if summary.remainingPrompts > 0 { summary.neededPerPrompt = needed / Double(summary.remainingPrompts) }
@@ -735,7 +741,8 @@ func giriStagePassRates(_ events: [GiriEvent], now: Date = Date(), by key: (Giri
 }
 
 /// 審査方法の選択肢（段階ごと）。0.14：印象審査は投票だけにして、拍手審査を分ける。
-let giriJudgingChoices = ["印象審査", "拍手審査", "加点審査", "超加点審査", "その他"]
+/// 0.40：ネット投票・勝敗のみを足した（docs/architecture/04_competition_rules.md §6-2）。
+let giriJudgingChoices = giriJudgingMethods
 
 /// 集計で使う審査方法の分類。以前の版の「挙手（1人1票）」などの投票は印象審査、拍手は拍手審査、
 /// 「審査員の採点」などの分類できないものはその他にまとめる（保存した文字は変えない）。
@@ -745,6 +752,9 @@ func giriJudgingCategory(_ value: String) -> String {
     if text.contains("超加点") { return "超加点審査" }
     if text.contains("加点") { return "加点審査" }
     if text.contains("拍手") { return "拍手審査" }
+    // 0.40：選択肢の「ネット投票」「勝敗のみ」は、印象審査と分ける（文章の中の「勝敗は挙手で」などは今までどおり）。
+    if text.hasPrefix("ネット投票") { return "ネット投票" }
+    if text.hasPrefix("勝敗のみ") { return "勝敗のみ" }
     if text.contains("印象") || text.contains("挙手") || text.contains("投票") { return "印象審査" }
     return "その他"
 }

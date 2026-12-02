@@ -258,6 +258,10 @@ struct ResultStage: Codable, Equatable, Identifiable {
     var absentMembers: [String] = []
     /// 0.38：適用したルールのどの段階か（GiriRuleStage.id）。ない時は名前で探す（以前の版の記録）。
     var ruleStageID: String? = nil
+    /// 0.40：審査の配点のメモ（「3票振り分け」など）。
+    var judgingNote: String = ""
+    /// 0.40：詳しく決めた得点の計算の手順（Scoring.swift）。nil は scoring（今の競い方）のまま。
+    var scoringSteps: GiriScoring? = nil
 }
 
 /// 0.14：段階の1周分（ブロック・対戦相手・お題ごとの点・ほかの人の点）。
@@ -308,7 +312,7 @@ extension ResultStage {
     private enum CodingKeys: String, CodingKey {
         case id, name, outcome, placement, memo, roundId, stageId, teamPlacement, individualPlacement, voterCount, points, maxPointsPerVoter
         case group, lineup, judging, opponents, entrantCount, advanceCount, scoring, borderScore, kind
-        case promptCount, votesPerPrompt, laps, advancedWith, members, absentMembers, ruleStageID
+        case promptCount, votesPerPrompt, laps, advancedWith, members, absentMembers, ruleStageID, judgingNote, scoringSteps
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -353,6 +357,8 @@ extension ResultStage {
         members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
         absentMembers = try c.decodeIfPresent([String].self, forKey: .absentMembers) ?? []
         ruleStageID = try c.decodeIfPresent(String.self, forKey: .ruleStageID).flatMap { $0.isEmpty ? nil : $0 }
+        judgingNote = try c.decodeIfPresent(String.self, forKey: .judgingNote) ?? ""
+        scoringSteps = try c.decodeIfPresent(GiriScoring.self, forKey: .scoringSteps)
 
         try validate()
     }
@@ -400,6 +406,8 @@ extension ResultStage {
         if !members.isEmpty { try c.encode(members, forKey: .members) }
         if !absentMembers.isEmpty { try c.encode(absentMembers, forKey: .absentMembers) }
         try c.encodeIfPresent(ruleStageID, forKey: .ruleStageID)
+        if !judgingNote.isEmpty { try c.encode(judgingNote, forKey: .judgingNote) }
+        try c.encodeIfPresent(scoringSteps, forKey: .scoringSteps)
     }
 }
 
