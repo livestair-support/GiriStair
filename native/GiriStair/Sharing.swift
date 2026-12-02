@@ -723,11 +723,12 @@ struct GiriSharingView: View {
                 }
             }
             if showResults {
-                let tournaments = records.filter { $0.meetingType == .tournament && $0.isCountableParticipation() }
+                // 0.40：戦績のまとめと同じ数え方（自分がプレイヤーとして出て、終わった大会）にそろえる。
+                let summary = giriTournamentSummary(records)
                 HStack(spacing: 14) {
-                    paperCount("優勝", tournaments.filter { $0.effectivePlacement == 1 }.count, AppSectionAccent.ticket)
-                    paperCount("準優勝", tournaments.filter { $0.effectivePlacement == 2 }.count, AppSectionAccent.ticket)
-                    paperCount("大会参加", tournaments.count, foreground)
+                    paperCount("優勝", summary.champions, AppSectionAccent.ticket)
+                    paperCount("準優勝", summary.runnersUp, AppSectionAccent.ticket)
+                    paperCount("大会参加", summary.completed, foreground)
                 }
             }
             VStack(alignment: .leading, spacing: 10) {

@@ -12,6 +12,9 @@ final class GiriStore: ObservableObject {
     }
     @Published var errorMessage: String?
     @Published private(set) var loaded = false
+    /// 0.40（Phase S）：より新しい版で保存された文書を読んだ時は、表示だけにして保存しない。
+    @Published private(set) var isReadOnly = false
+    static let readOnlyMessage = "新しい版のアプリで保存されたデータです。表示はできますが、保存するにはアプリを更新してください。"
     let directory: URL
     var onAccountDataChanged: (() -> Void)?
     private var originalData: Data?
@@ -50,7 +53,8 @@ final class GiriStore: ObservableObject {
             document = restored
             originalData = data
             loaded = true
-            errorMessage = nil
+            isReadOnly = (data.map(giriDocumentFeatureLevel) ?? 0) > giriSupportedFeatureLevel
+            errorMessage = isReadOnly ? Self.readOnlyMessage : nil
         } catch {
             loaded = false
             errorMessage = "保存データを読み込めませんでした。元のファイルは変更していません。\n\(error.localizedDescription)"
@@ -63,6 +67,7 @@ final class GiriStore: ObservableObject {
 
     private func mutate(_ change: (inout GiriDocument) throws -> Void) throws {
         guard loaded else { throw GiriDataError.notLoaded }
+        guard !isReadOnly else { throw GiriDataError.invalid(Self.readOnlyMessage) }
         guard !isWriting else { throw GiriDataError.invalid("前の保存が完了していません。") }
         isWriting = true
         defer { isWriting = false }
@@ -138,14 +143,21 @@ final class GiriStore: ObservableObject {
 
     func accountSnapshot() throws -> (data: Data, lastModified: Date?, isPristine: Bool) {
         guard loaded else { throw GiriDataError.notLoaded }
+        // 0.40：表示だけの文書は、この端末から同期に送らない（古い形で上書きしないため）。
+        guard !isReadOnly else { throw GiriDataError.invalid(Self.readOnlyMessage) }
         let snapshot = accountDocument(document)
         let source = FileManager.default.fileExists(atPath: fileURL.path) ? fileURL : rollingBackupURL
         let lastModified = try? source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         return (try GiriJSON.encode(snapshot), lastModified, snapshot == GiriDocument())
     }
 
+    /// 0.40（Phase S）：同期で取り込む前の、この端末の文書の写し（1つだけ残し、取り込むたびに置き換える）。
+    var beforeSyncBackupURL: URL { directory.appendingPathComponent("giristair.before-sync.json") }
+
     func applyAccountSnapshot(_ data: Data) throws {
         guard loaded else { throw GiriDataError.notLoaded }
+        // 0.40：新しい版の文書は取り込まない。この端末が新しい版の文書を表示している時も、古い文書で上書きしない。
+        guard giriDocumentFeatureLevel(data) <= giriSupportedFeatureLevel, !isReadOnly else { throw GiriDataError.invalid(Self.readOnlyMessage) }
         var incoming = try GiriJSON.decode(data)
         incoming.lastBackupAt = document.lastBackupAt
         incoming.preferences.onboardingCompleted = preferences.onboardingCompleted
@@ -153,6 +165,11 @@ final class GiriStore: ObservableObject {
         incoming.preferences.notificationsEnabled = preferences.notificationsEnabled
         // 0.39：比べるのは保存する文書（監視用の回は同期に入れない）。
         guard incoming != storedDocument(document) else { return }
+        // 0.40：取り込む前に、今のファイルを退避する（取り込みで記録が消えた時に戻せるように）。
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let current = try Data(contentsOf: fileURL)
+            try current.write(to: beforeSyncBackupURL, options: .atomic)
+        }
         try persist(try GiriJSON.encode(incoming))
         // 取り込んだ文書には監視用の回がないので、今の監視用の回を引き継ぐ（一覧・通知のため。保存はしない）。
         document = carryingMonitoringEvents(into: incoming)
@@ -167,13 +184,14 @@ final class GiriStore: ObservableObject {
         let recoveryFiles = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("giristair.unreadable-") && $0.pathExtension == "json" }
         // If deleting a recovery file fails, leave the active document in place.
-        for url in [rollingBackupURL, migrationBackupURL] + recoveryFiles + additionalRecoveryFiles where files.fileExists(atPath: url.path) {
+        for url in [rollingBackupURL, migrationBackupURL, beforeSyncBackupURL] + recoveryFiles + additionalRecoveryFiles where files.fileExists(atPath: url.path) {
             try files.removeItem(at: url)
         }
         try data.write(to: fileURL, options: .atomic)
         originalData = nil
         document = empty
         loaded = true
+        isReadOnly = false
         errorMessage = nil
         if notifyAccount { onAccountDataChanged?() }
     }
@@ -995,6 +1013,8 @@ final class GiriStore: ObservableObject {
         return event
     }
     func ensureCurrentSiteCycles(now: Date = Date()) throws {
+        // 0.40：表示だけの文書では、回を作らない（保存できないため）。
+        guard !isReadOnly else { return }
         try generateCurrentSiteCycles(now: now)
         // 0.40（Q18）：以前の版が保存した、何もしていない終わった回の記録を消す。
         try removeEmptyPastSiteCycles(now: now)
@@ -1098,7 +1118,8 @@ final class GiriStore: ObservableObject {
     }
     /// 0.34.1：0.32 で足した「2回戦」と「予選2回戦」のような同じ回を、開いた時に自動でまとめる。
     func mergeDuplicateTournamentRounds(now: Date = Date()) throws {
-        guard loaded else { return }
+        // 0.40：表示だけの文書では、回の整理もしない。
+        guard loaded, !isReadOnly else { return }
         for event in events where event.meetingType == .tournament {
             let noted = Set(notes.filter { $0.eventId == event.id }.compactMap(\.roundId))
             let items = giriRoundCleanup(event, results: event.tournamentResult?.stages ?? [], notedRoundIDs: noted, now: now)
@@ -1437,9 +1458,16 @@ final class GiriStore: ObservableObject {
         try saveOnlineSite(site)
     }
     /// 0.39：バックアップにも監視用の回は入れない（開いた時に日程から作り直す）。
-    func exportBackup() throws -> Data { guard loaded else { throw GiriDataError.notLoaded }; return try GiriJSON.encode(storedDocument(document)) }
+    func exportBackup() throws -> Data {
+        guard loaded else { throw GiriDataError.notLoaded }
+        // 0.40：表示だけの文書（新しい版で保存）は、知らない項目を消さないよう、読んだ時のファイルをそのまま書き出す。
+        if isReadOnly, let originalData { return originalData }
+        return try GiriJSON.encode(storedDocument(document))
+    }
     func recordBackupExported() throws { try mutate { $0.lastBackupAt = Date() } }
     func restoreBackup(_ data: Data) throws {
+        // 0.40：新しい版で書いたバックアップは、知らない項目を消さないよう復元しない。
+        guard giriDocumentFeatureLevel(data) <= giriSupportedFeatureLevel else { throw GiriDataError.invalid(Self.readOnlyMessage) }
         let restored = try GiriJSON.decode(data)
         let accountDataChanged = !loaded || accountDocument(restored) != accountDocument(document)
         // An explicitly confirmed restore is allowed to recover a failed load;
@@ -1450,7 +1478,7 @@ final class GiriStore: ObservableObject {
         }
         try persist(try GiriJSON.encode(restored))
         // 0.39：復元した文書には監視用の回がないので、今の監視用の回を引き継ぐ（次に開いた時に日程から作り直す）。
-        document = carryingMonitoringEvents(into: restored); loaded = true; errorMessage = nil
+        document = carryingMonitoringEvents(into: restored); loaded = true; isReadOnly = false; errorMessage = nil
         if accountDataChanged { onAccountDataChanged?() }
     }
     private static func upsert<T: Identifiable>(_ value: T, into values: inout [T]) where T.ID: Equatable {

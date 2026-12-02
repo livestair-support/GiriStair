@@ -1759,9 +1759,22 @@ extension GiriGroup {
     }
 }
 
+/// 0.40（docs/architecture/08_migration_risks.md・Phase S）：この版が安全に編集できる文書の段階。
+/// 文書には書いた版の段階を `requiredFeatureLevel` として書く。より新しい段階の文書を読んだ時は、
+/// 知らない項目を消さないよう、表示だけにして保存しない（同期・復元でも取り込まない）。
+/// 今後、古い版が上書きすると困る項目を足す時は、この値を上げる。
+let giriSupportedFeatureLevel = 1
+
+/// 文書の段階（`requiredFeatureLevel`。ない以前の文書は 0）。読めない時は 0。
+func giriDocumentFeatureLevel(_ data: Data) -> Int {
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
+    return (object["requiredFeatureLevel"] as? NSNumber)?.intValue ?? 0
+}
+
 extension GiriDocument {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, events, notes, players, onlineSites, venues, preferences, lastBackupAt, groups, deletedEvents, rules
+        case requiredFeatureLevel
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1810,6 +1823,8 @@ extension GiriDocument {
         try c.encode(groups, forKey: .groups)
         if !deletedEvents.isEmpty { try c.encode(deletedEvents, forKey: .deletedEvents) }
         if !rules.isEmpty { try c.encode(rules, forKey: .rules) }
+        // 0.40：この版の段階（読む時は GiriStore が生の JSON から確かめる。文書の値としては持たない）。
+        try c.encode(giriSupportedFeatureLevel, forKey: .requiredFeatureLevel)
     }
 }
 
