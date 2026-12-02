@@ -139,12 +139,17 @@ struct GiriResultsView: View {
         VStack(alignment: .leading, spacing: 12) {
             AppCardSectionTitle(title: "率", systemImage: "percent", accentColor: AppSectionAccent.artist,
                                 infoTitle: "率について",
-                                infoMessage: "終わった大会のうちの割合です。予選通過率は予選の結果が分かる大会で数え、予選がない大会は最初の段階で数えます。")
+                                infoMessage: "優勝率・決勝進出率は、最終結果が未入力の大会も含めた、終わった大会のうちの割合です。予選通過率は予選の結果が分かる大会で数え、予選がない大会は最初の段階で数えます。")
             rateRow("優勝率", summary.champions, summary.completed, opens: .champions, listTitle: "優勝した大会")
             Divider().overlay(appSeparatorColor)
             rateRow("決勝進出率", summary.finalists, summary.completed, opens: .finalists, listTitle: "決勝に進出した大会")
             Divider().overlay(appSeparatorColor)
             rateRow("予選通過率", summary.qualifierPassed, summary.qualifierKnown, opens: .qualifierPassed, listTitle: "予選を通過した大会")
+            // 0.39：分母に入っている、最終結果が未入力の大会の数（押すと一覧を開いて結果を入れられる）。
+            if summary.unrecorded > 0 {
+                Divider().overlay(appSeparatorColor)
+                recordsRow("最終結果が未入力", count: summary.unrecorded, metric: .unrecorded, listTitle: "最終結果が未入力の大会")
+            }
         }.padding(14).appTintedCard(accentColor: AppSectionAccent.artist)
     }
 

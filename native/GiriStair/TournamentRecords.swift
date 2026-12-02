@@ -643,3 +643,36 @@ func giriBoardMovingEntries(_ blocks: [GiriBoardBlock], previous: [GiriBoardBloc
         return value
     }
 }
+
+// MARK: - 0.40 読み取った点を組み合わせに入れる
+
+/// 記事から読んだ 1 人（1 チーム）の点を、組み合わせの記録にする。点がなければ nil。
+/// お題ごとの点を入れ、合計がお題ごとの点の和と違う時（ボーナスなど）だけ合計も入れる。
+func giriBoardEntry(from read: GiriLiveResultEntry) -> GiriBoardEntry? {
+    guard !read.scores.isEmpty || read.total != nil else { return nil }
+    var entry = GiriBoardEntry(name: read.name, members: read.members)
+    entry.points = read.scores.map { Optional($0) }
+    if let total = read.total, read.scores.isEmpty || abs(read.scores.reduce(0, +) - total) > 0.0001 { entry.total = total }
+    return entry
+}
+
+/// 読み取った組み合わせの点を、今の組み合わせの空欄にだけ入れる（同じ名前の組、なければ同じ人のいる組）。
+/// 記録のある人・組にいない人は変えない。勝ち上がりも変えない。
+func giriBoardFillingEntries(_ blocks: [GiriBoardBlock], from read: [GiriBoardBlock]) -> [GiriBoardBlock] {
+    blocks.map { block in
+        let key = playerSearchKey(block.name)
+        let memberKeys = Set(block.members.map(playerSearchKey))
+        guard let source = read.first(where: { !key.isEmpty && playerSearchKey($0.name) == key })
+                ?? read.first(where: { other in other.members.contains { memberKeys.contains(playerSearchKey($0)) } }) else { return block }
+        var value = block
+        for member in block.members {
+            let memberKey = playerSearchKey(member)
+            guard !value.entries.contains(where: { playerSearchKey($0.name) == memberKey && $0.hasRecord }),
+                  var entry = source.entries.first(where: { playerSearchKey($0.name) == memberKey }) else { continue }
+            entry.name = member
+            value.entries.removeAll { playerSearchKey($0.name) == memberKey }
+            value.entries.append(entry)
+        }
+        return giriBoardNormalizedEntries(value)
+    }
+}

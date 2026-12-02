@@ -818,6 +818,8 @@ struct GiriResultEntry: View {
             guard let stageID = stageIDs[playerSearchKey(board.stage)], !board.blocks.isEmpty else { continue }
             if let index = boards.firstIndex(where: { $0.id == stageID }) {
                 if boards[index].blocks.isEmpty { boards[index].blocks = board.blocks }
+                // 0.40：もう組がある時は、読んだ点を空欄にだけ入れる。
+                else { boards[index].blocks = giriBoardFillingEntries(boards[index].blocks, from: board.blocks) }
             } else {
                 boards.append(GiriStageBoard(id: stageID, blocks: board.blocks))
             }

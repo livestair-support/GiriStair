@@ -1058,6 +1058,13 @@ struct GiriAdvanceClauseRows: View {
             Text("敗者復活").tag("repechage")
         } label: { GiriEditorLabel("進む先") }
         .pickerStyle(.menu).tint(Color.primary)
+        // 0.40：境目が同点の時の決め方（メモ。候補では同点の人は決めずに残す）。
+        if item.wrappedValue.pickValue != .manual {
+            HStack(spacing: 12) {
+                GiriEditorLabel("同点の時")
+                TextField("例：再投票・投稿の早い方", text: item.tieBreak).multilineTextAlignment(.trailing)
+            }
+        }
     }
 
     @ViewBuilder private func amountRows(_ item: Binding<GiriAdvanceClause>) -> some View {
