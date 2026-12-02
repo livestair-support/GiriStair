@@ -35,6 +35,8 @@ struct GiriThinkingView: View {
     @State private var promptQuick: GiriPromptQuickFilter = .all
     @State private var promptFilter = GiriPromptFilter()
     @State private var showingPromptFilter = false
+    /// 0.40：保存した絞り込みの条件（GiriPromptFilterSheet で保存する）。
+    @AppStorage("giriSavedPromptFilters") private var savedPromptFiltersText = ""
     @AppStorage("giriPromptSort") private var promptSortRaw = GiriPromptSort.created.rawValue
     @State private var selectingPrompts = false
     @State private var selectedPromptIDs: Set<String> = []
@@ -384,6 +386,14 @@ struct GiriThinkingView: View {
                 }
                 if promptFilter.activeCount > 0 {
                     Button("解除") { promptFilter = GiriPromptFilter() }
+                }
+                // 0.40：保存した条件をすぐ選ぶ（保存・削除は絞り込みの画面で）。
+                let saved = giriSavedPromptFilters(savedPromptFiltersText)
+                if !saved.isEmpty {
+                    Menu {
+                        ForEach(saved) { item in Button(item.name) { promptFilter = item.filter } }
+                    } label: { Image(systemName: "bookmark").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .accessibilityLabel("保存した条件")
                 }
                 Spacer(minLength: 8)
                 Menu {

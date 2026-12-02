@@ -614,3 +614,33 @@ func giriPromptRecordsDeleteNote(_ note: ThoughtNote) -> String {
     let count = note.uses.count + note.provisions.count
     return count == 0 ? "" : "使用・提供の記録（\(count)件）も消えます。"
 }
+
+// MARK: - 0.40 保存した絞り込みの条件
+
+/// 保存した絞り込みの条件。お題/回答の保存データには入れず、端末の設定（@AppStorage）に JSON で持つ。
+struct GiriSavedPromptFilter: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var name: String
+    var filter: GiriPromptFilter
+}
+
+/// 保存した条件を読む（読めない時は空。端末の設定なので、読めなくてもお題のデータには関係しない）。
+func giriSavedPromptFilters(_ text: String) -> [GiriSavedPromptFilter] {
+    guard !text.isEmpty, let data = text.data(using: .utf8) else { return [] }
+    return (try? JSONDecoder().decode([GiriSavedPromptFilter].self, from: data)) ?? []
+}
+
+func giriSavedPromptFiltersText(_ items: [GiriSavedPromptFilter]) -> String {
+    guard !items.isEmpty, let data = try? JSONEncoder().encode(items) else { return "" }
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// 条件を名前を付けて保存する（同じ名前は置き換える。空の名前は「条件」＋番号）。
+func giriSavingPromptFilter(_ filter: GiriPromptFilter, name: String, into items: [GiriSavedPromptFilter]) -> [GiriSavedPromptFilter] {
+    var value = items
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let title = trimmed.isEmpty ? "条件\(items.count + 1)" : trimmed
+    if let index = value.firstIndex(where: { $0.name == title }) { value[index].filter = filter }
+    else { value.append(GiriSavedPromptFilter(name: title, filter: filter)) }
+    return value
+}
