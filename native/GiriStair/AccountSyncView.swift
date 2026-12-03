@@ -1,124 +1,128 @@
 import SwiftUI
 
+/// 設定の「iCloud同期」の行（LiveStair の AccountSyncControls と同じく、オン・オフをその場で切り替える。別の画面は開かない）。
 struct GiriAccountSyncRow: View {
     @EnvironmentObject private var accountSync: AccountSyncCoordinator
     @EnvironmentObject private var store: GiriStore
-    @State private var showingSignIn = false
+    /// オンにしている途中（ログインの確認中も、スイッチはオンに見せる）。
+    @State private var isTurningOn = false
+    @State private var showingSignOutConfirmation = false
 
-    var body: some View {
-        AccountSyncControls(isLocalDataLoaded: store.loaded, onSignIn: { showingSignIn = true })
-            .sheet(isPresented: $showingSignIn, onDismiss: accountSync.cancelSignIn) {
-                NavigationStack {
-                    AccountSyncSignInView(onDismiss: { showingSignIn = false })
-                        .giriNavigationBarStyle()
-                }
-            }
+    private let color = AppSectionAccent.artist
+
+    /// 今日は時刻だけ、ほかの日は日付も。
+    private static func syncedAtText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "H:mm" : "M/d H:mm"
+        return formatter.string(from: date)
     }
-}
-
-private struct AccountSyncControls: View {
-    @EnvironmentObject private var accountSync: AccountSyncCoordinator
-    let isLocalDataLoaded: Bool
-    let onSignIn: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if accountSync.isAvailable && isLocalDataLoaded {
-                Button {
-                    if accountSync.isLoggedIn {
-                        accountSync.signOut()
-                    } else {
-                        onSignIn()
-                    }
-                } label: {
-                    Label(
-                        accountSync.isLoggedIn ? "ログアウト" : "iCloudでログイン",
-                        systemImage: accountSync.isLoggedIn ? "rectangle.portrait.and.arrow.right" : "icloud"
-                    )
-                }
-                .disabled(accountSync.isBusy || accountSync.isApplying)
-                if accountSync.isLoggedIn {
-                    Text(accountSync.status ?? "同じApple Accountの端末と同期しています。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else if let status = accountSync.status {
-                    Text(status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Label("iCloud同期", systemImage: "icloud.slash")
-                Text(accountSync.isAvailable
-                     ? "保存データを読み込めないため、iCloud同期を利用できません。"
-                     : "このビルドではiCloud同期が無効です。同期に対応したバージョンに更新すると、ここからログインできます。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("account-sync.unavailable")
-            }
-        }
-    }
-}
-
-struct AccountSyncSignInView: View {
-    @EnvironmentObject private var accountSync: AccountSyncCoordinator
-    let onDismiss: () -> Void
 
     private var showsConflict: Binding<Bool> {
-        Binding(
-            get: { accountSync.pendingConflict != nil },
-            set: { _ in }
-        )
+        Binding(get: { accountSync.pendingConflict != nil }, set: { _ in })
+    }
+
+    private var isOn: Binding<Bool> {
+        Binding(get: { accountSync.isLoggedIn || isTurningOn }, set: { newValue in
+            if newValue {
+                guard !accountSync.isLoggedIn else { return }
+                isTurningOn = true
+                Task {
+                    await accountSync.beginSignIn()
+                    // 上書きの確認を待っているあいだは、オンのまま。
+                    if accountSync.pendingConflict == nil { isTurningOn = false }
+                }
+            } else if accountSync.isLoggedIn {
+                showingSignOutConfirmation = true
+            } else {
+                accountSync.cancelSignIn()
+                isTurningOn = false
+            }
+        })
     }
 
     var body: some View {
-        List {
-            Section {
-                AppCardSectionTitle(title: "iCloudで同期", systemImage: "icloud", accentColor: AppSectionAccent.artist)
-                    .listRowSeparator(.hidden)
-                Text("iPhone・iPadの設定で使っているApple Accountでログインします。同じアカウントでログインした端末に、このアプリの変更が反映されます。ログアウト後の変更は、この端末に保存されます。")
-                    .foregroundStyle(.secondary)
-                if let status = accountSync.status {
-                    Text(status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Button {
-                    Task { await accountSync.beginSignIn() }
-                } label: {
-                    if accountSync.isBusy {
-                        ProgressView(accountSync.isCheckingConnection ? "iCloudに接続中…" : "同期データを確認中…")
-                    } else {
-                        Label(accountSync.status == nil ? "iCloudでログイン" : "再試行", systemImage: "icloud")
+        Group {
+            if accountSync.isAvailable && store.loaded {
+                Toggle(isOn: isOn) {
+                    HStack(spacing: 4) {
+                        Text("iCloud同期").font(.body).foregroundColor(.primary)
+                        AppInfoButton(title: "iCloud同期",
+                                      message: "同じApple Accountの iPhone・iPad とデータを同期します。アプリを開いているあいだは、変更の数秒後に送り、20秒ごとにほかの端末の変更を受け取ります。",
+                                      tintColor: color)
                     }
                 }
-                .disabled(accountSync.isBusy || !accountSync.isAvailable)
-            }
-            .appSectionCardStyle(accentColor: AppSectionAccent.artist)
-        }
-        .appIndexListStyle()
-        .navigationTitle("アカウントと同期")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button(accountSync.isCheckingConnection ? "中止" : "閉じる") {
-                    let isChecking = accountSync.isCheckingConnection
-                    accountSync.cancelSignIn()
-                    if !isChecking { onDismiss() }
+                .tint(color)
+                .disabled(accountSync.isApplying || (accountSync.isBusy && !accountSync.isCheckingConnection))
+                .accessibilityIdentifier("account-sync.toggle")
+
+                if accountSync.isBusy, let progress = accountSync.progressText {
+                    HStack(spacing: 8) {
+                        Text("状態").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        Spacer(minLength: 8)
+                        ProgressView()
+                        Text(progress).font(.subheadline).foregroundColor(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                    }
+                } else if let status = accountSync.status {
+                    HStack(spacing: 4) {
+                        Text("状態").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        AppInfoButton(title: "iCloud同期", message: status, tintColor: color)
+                        Spacer(minLength: 8)
+                        Text(accountSync.isLoggedIn ? "同期できませんでした" : "オンにできませんでした")
+                            .font(.subheadline).foregroundColor(.red)
+                    }
+                } else if accountSync.isLoggedIn, let lastSyncedAt = accountSync.lastSyncedAt {
+                    HStack(spacing: 8) {
+                        Text("最後の同期").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        Spacer(minLength: 8)
+                        Text(Self.syncedAtText(lastSyncedAt)).font(.subheadline).foregroundColor(.secondary).monospacedDigit()
+                    }
+                } else if accountSync.needsReconnect, !isTurningOn {
+                    HStack(spacing: 4) {
+                        Text("状態").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        AppInfoButton(title: "iCloud同期",
+                                      message: "同期の仕組みを新しくしました。もう一度オンにしてください。",
+                                      tintColor: color)
+                        Spacer(minLength: 8)
+                        Text("もう一度オンにしてください").font(.subheadline).foregroundColor(.orange)
+                    }
                 }
-                .disabled(accountSync.isBusy && !accountSync.isCheckingConnection)
+            } else {
+                HStack(spacing: 4) {
+                    Text("iCloud同期").font(.body).foregroundColor(.primary)
+                    AppInfoButton(title: "iCloud同期",
+                                  message: accountSync.isAvailable
+                                    ? "保存データを読み込めないため、iCloud同期を使えません。"
+                                    : "このビルドではiCloud同期を使えません。同期に対応したバージョンに更新すると、ここでオンにできます。",
+                                  tintColor: color)
+                    Spacer(minLength: 8)
+                    Text("使えません").font(.subheadline).foregroundColor(.secondary)
+                        .accessibilityIdentifier("account-sync.unavailable")
+                }
             }
         }
-        .interactiveDismissDisabled(accountSync.isBusy)
         .onChange(of: accountSync.isLoggedIn) { _, isLoggedIn in
-            if isLoggedIn { onDismiss() }
+            if isLoggedIn { isTurningOn = false }
         }
         .alert("データを上書きしますか？", isPresented: showsConflict, presenting: accountSync.pendingConflict) { _ in
-            Button("キャンセル", role: .cancel) { accountSync.cancelSignIn() }
-            Button("上書きしてログイン", role: .destructive) {
-                Task { await accountSync.confirmSignIn() }
+            Button("キャンセル", role: .cancel) {
+                accountSync.cancelSignIn()
+                isTurningOn = false
+            }
+            Button("上書きしてオン", role: .destructive) {
+                Task {
+                    await accountSync.confirmSignIn()
+                    isTurningOn = false
+                }
             }
         } message: { conflict in
             Text(conflict.message)
+        }
+        .alert("iCloud同期をオフにしますか？", isPresented: $showingSignOutConfirmation) {
+            Button("オフにする", role: .destructive) { accountSync.signOut() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("この端末のデータはそのまま残ります。オフにした後の変更は、ほかの端末に反映されません。")
         }
     }
 }

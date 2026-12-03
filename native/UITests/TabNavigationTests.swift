@@ -37,7 +37,7 @@ final class TabNavigationTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 5))
             let syncNotice = app.staticTexts["account-sync.unavailable"]
             XCTAssertTrue(syncNotice.waitForExistence(timeout: 5))
-            XCTAssertTrue(syncNotice.label.contains("iCloud同期が無効"))
+            XCTAssertTrue(syncNotice.label.contains("使えません"))
             let link = app.buttons[mode.0]
             XCTAssertTrue(link.waitForExistence(timeout: 5))
             link.tap()
