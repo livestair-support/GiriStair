@@ -27,14 +27,15 @@ struct GiriStairApp: App {
         accountSync.connect(snapshot: { [weak store] in
             guard let store else { throw GiriDataError.notLoaded }
             let snapshot = try store.accountSnapshot()
+            // GiriStair の写真（アイコン・思考の画像）は文書の中にあるので、別に送るファイルはない。
             return AccountSyncLocalSnapshot(
-                data: snapshot.data, lastModified: snapshot.lastModified, isPristine: snapshot.isPristine,
+                data: snapshot.data, files: [], lastModified: snapshot.lastModified, isPristine: snapshot.isPristine,
                 deviceName: deviceName()
             )
-        }, apply: { [weak store, weak navigation, weak accountSync] data in
+        }, apply: { [weak store, weak navigation, weak accountSync] received in
             guard let store else { throw GiriDataError.notLoaded }
-            if let data {
-                try store.applyAccountSnapshot(data)
+            if let received {
+                try store.applyAccountSnapshot(received.data)
             } else {
                 try store.deleteAllData(notifyAccount: false, removing: GiriAutoBackup.deviceFiles().map(\.url))
                 navigation?.resetAfterDataDeletion(includingSettings: accountSync?.isBusy == false)

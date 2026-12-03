@@ -439,6 +439,10 @@ GiriStairのiPhone版は **Swift / SwiftUI**、Android版は既存のFlutter実�
 
 - 設定の「プロフィールと同期」の「iCloud同期」は、別の画面を開かず、その行のスイッチでオン・オフする（`GiriAccountSyncRow`）。オンにする時の確認（上書きするか）とオフにする時の確認はアラート。状態の行に、している事（接続中・確認中）・できなかった時の理由（ⓘ）・最後の同期の時刻を出す。使えないビルドでは「使えません」（ⓘ に理由）。
 - CloudKit のエラーは LiveStair と同じ言い換え（`AccountSyncError.message(for:)`）。Production にスキーマがない時（`serverRejectedRequest`）は CloudKit Console での反映を案内する（docs/SETUP.md の iCloud同期の初回設定 3・4）。
+- `AccountSync.swift` は LiveStair の `AccountSync.swift`（LiveStair `d79af44`）の写し。違うのは裏で続ける処理の名前（`GiriStair iCloud sync` など）だけ。直す時は LiveStair と同じに保ち、GiriStair だけの事情は `GiriStairApp.swift` の `connect` と `GiriAccountSyncRow` に書く。
+  - 送るのは「文字のデータ（文書）」と「ファイル（中身のハッシュごと）」。GiriStair の写真（アイコン・思考の画像）は文書の中にあるので、ファイルは送らない（`files: []`）。
+  - iCloud には同じレコードの種類 `AccountSnapshot` に、内容 `account-manifest-v2`（ファイルは `account-file-<ハッシュ>`）として保存する。前の仕組み（`account-snapshot-v1`）とは混ざらない。前の仕組みでオンにしていた端末は、オフに戻して「もう一度オンにしてください」と出す（`needsReconnect`）。
+  - アプリを開いている間は、変更の3秒後に送り、20秒ごとにほかの端末の変更を確かめる。アプリが裏に回る時は、送っていない変更を iOS が許す間に送る。
 
 ## 文書の段階と同期の前の退避（Phase S、docs/architecture/08_migration_risks.md §2-2）
 

@@ -22,14 +22,15 @@ flowchart LR
   D -->|"原子的に書き込み"| F[("Documents/giristair.json<br/>schemaVersion 1")]
   F -->|"初回だけ"| O[("giristair.flutter-v1.json<br/>旧 Flutter 原本")]
   F -->|"1日1回"| B[("自動バックアップ")]
-  D -->|"文書全体のスナップショット"| C[("CloudKit 非公開DB<br/>レコード account-snapshot-v1")]
+  D -->|"文書全体のスナップショット"| C[("CloudKit 非公開DB<br/>レコード account-manifest-v2")]
   C -->|"新しい方で上書き"| D
 ```
 
 - **1 つの JSON 文書**にすべてを保存します（`GiriDocument`：events・notes・players・onlineSites・venues・preferences・groups・deletedEvents・rules）。
 - 読み込み時に厳しく検査し（`validate()`）、`schemaVersion == 1` 以外は読みません（`Models.swift:1987`）。読み込みに失敗している間は保存しません。
 - 新しい項目は任意のキーとして足し、値がある時だけ書きます（0.19 以降の方針）。
-- **iCloud 同期は文書全体を 1 つのレコードとして送受信**します（`AccountSync.swift:348` `synchronize`、レコード名 `account-snapshot-v1`）。項目ごとの統合はなく、更新日時が新しい方で上書きします。
+- **iCloud 同期は文書全体を 1 つのレコードとして送受信**します（`AccountSync.swift` `synchronize`、レコード名 `account-snapshot-v1`）。項目ごとの統合はなく、更新日時が新しい方で上書きします。
+  - 追記（2026-12-03）：同期は LiveStair の新しい仕組みの写しになりました。文書はレコード `account-manifest-v2` の内容として送ります（GiriStair は別に送るファイルがないので、文書全体を 1 つ送る点は同じ）。上書きの決め方も同じです。
 
 ### 1-3. 画面の構成
 

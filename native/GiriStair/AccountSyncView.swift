@@ -48,7 +48,7 @@ struct GiriAccountSyncRow: View {
                     HStack(spacing: 4) {
                         Text("iCloud同期").font(.body).foregroundColor(.primary)
                         AppInfoButton(title: "iCloud同期",
-                                      message: "同じApple Accountの iPhone・iPad と、このアプリのデータを同期します。オフにした後の変更は、この端末だけに保存されます。",
+                                      message: "同じApple Accountの iPhone・iPad とデータを同期します。アプリを開いているあいだは、変更の数秒後に送り、20秒ごとにほかの端末の変更を受け取ります。",
                                       tintColor: color)
                     }
                 }
@@ -76,6 +76,15 @@ struct GiriAccountSyncRow: View {
                         Text("最後の同期").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
                         Spacer(minLength: 8)
                         Text(Self.syncedAtText(lastSyncedAt)).font(.subheadline).foregroundColor(.secondary).monospacedDigit()
+                    }
+                } else if accountSync.needsReconnect, !isTurningOn {
+                    HStack(spacing: 4) {
+                        Text("状態").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        AppInfoButton(title: "iCloud同期",
+                                      message: "同期の仕組みを新しくしました。もう一度オンにしてください。",
+                                      tintColor: color)
+                        Spacer(minLength: 8)
+                        Text("もう一度オンにしてください").font(.subheadline).foregroundColor(.orange)
                     }
                 }
             } else {
