@@ -12,13 +12,13 @@ struct GiriNotificationKindRows: View {
     var body: some View {
         Group {
             kindHeader("当日通知", systemImage: "sun.max", isOn: preference(\.dayNotify),
-                       info: "大喜利会の当日、設定した時刻に、その日の会を知らせます。時刻が決まっていない会も知らせます。\n\nキャンセル・興味ありの会には通知しません。")
+                       info: "会の当日、設定した時刻に、会の名前と登録した開場・開始・終了時刻、会場や部屋を知らせます。時刻が決まっていない会は「時刻未定」と表示します。\n\nキャンセル・興味ありの会には通知しません。")
             if preferences.dayNotify {
                 optionRow("時刻") { GiriTimeCapsulePicker(selection: morningTime) { Date() } }
             }
 
             kindHeader("会の前の通知", systemImage: "clock", isOn: preference(\.beforeNotify),
-                       info: "生大喜利・短考・スプシ系の会の、開場または開始の設定した時間前に知らせます。\n\n「タイミング」をタップすると、基準（開場・開始）と何分前かを変えられます。")
+                       info: "生大喜利・短考・スプシ系の会の前に、時刻や会場を知らせます。\n\n「タイミング」で開場・開始の何分前に通知するかを選べます。開場が未定のときは開始が基準です。")
             if preferences.beforeNotify {
                 Button { showingBeforePicker = true } label: {
                     optionRow("タイミング") {
