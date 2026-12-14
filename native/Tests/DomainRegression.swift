@@ -768,6 +768,8 @@ struct DomainRegression {
             undecided.rounds = [undecidedRound]
             let undecidedReminders = planNativeReminders(events: [undecided], preferences: reminderPreferences, sites: [reminderSite], now: day(0))
             try check(undecidedReminders.count == 2 && undecidedReminders.contains { $0.id.hasSuffix(":site-open:next") && $0.date == day(1) } && undecidedReminders.contains { $0.id.hasSuffix(":site-submission:next") && $0.date == day(8).addingTimeInterval(-1800) }, "an undecided prompt announces the new prompt and the posting deadline but not the vote")
+            try check(undecidedReminders[0].body == "投稿締切 " + GiriDateText.dateTime(day(8)) + "\n" + undecided.title
+                      && undecidedReminders[1].body.contains("参加・見送りを選べます"), "new prompts show the deadline and undecided reminders retain the participation hint")
             try check(planNativeReminders(events: [undecided], preferences: reminderPreferences, now: day(0)).isEmpty, "undecided prompts of unknown sites are not announced")
             var pausedReminderSite = reminderSite; pausedReminderSite.isPaused = true
             try check(planNativeReminders(events: [undecided], preferences: reminderPreferences, sites: [pausedReminderSite], now: day(0)).isEmpty, "a paused site announces nothing")
@@ -1696,6 +1698,8 @@ struct DomainRegression {
             let bothReminders = planNativeReminders(events: [recruiting], preferences: both, now: entryNow)
             try check(bothReminders.contains { $0.id.hasSuffix(":entry-start") && $0.date == entryNow.addingTimeInterval(86400 - 7200) }, "the before-start notice uses its own lead time")
             try check(bothReminders.contains { $0.id.hasSuffix(":entry-open") && $0.date == entryNow.addingTimeInterval(86400) }, "the at-start notice is separate")
+            try check(bothReminders.allSatisfy { $0.body == GiriDateText.dateTime(recruiting.entryStart) + "\n" + recruiting.title },
+                      "both entry notices show the actual opening time, even when the advance notice falls on a different day")
             var startOnly = both; startOnly.entryNotifyBefore = false
             let startReminders = planNativeReminders(events: [recruiting], preferences: startOnly, now: entryNow)
             try check(!startReminders.contains { $0.id.hasSuffix(":entry-start") } && startReminders.contains { $0.id.hasSuffix(":entry-open") }, "turning off the before-start notice keeps only the at-start one")
@@ -1756,19 +1760,41 @@ struct DomainRegression {
             var live = GiriEvent(title: "生の会"); live.eventFormat = .live
             live.eventDate = Calendar.current.startOfDay(for: hour(48)); live.startsAt = Calendar.current.date(bySettingHour: 19, minute: 0, second: 0, of: hour(48))
             live.opensAt = live.startsAt?.addingTimeInterval(-1800)
+            live.endsAt = live.startsAt?.addingTimeInterval(7200)
+            live.venue = "市民会館"; live.venueRoom = " 第2会議室 "
             let liveReminders = planNativeReminders(events: [live], preferences: preferences, now: base)
             try check(liveReminders.contains { $0.id.hasSuffix(":start") && $0.date == live.startsAt?.addingTimeInterval(-1800) }, "the before-meeting notice uses the start by default")
             try check(liveReminders.contains { $0.id.hasSuffix(":day") && Calendar.current.component(.hour, from: $0.date) == 9 }, "the day notice is sent on the meeting day even with a start time")
+            try check(liveReminders.contains { $0.id == live.id + ":day" && $0.subtitle == "本日の大喜利　開場18:30 開始19:00" }
+                      && liveReminders.contains { $0.subtitle == "開始30分前　開場18:30 開始19:00" },
+                      "both notices put the real doors and start times ahead of the event name")
+            try check(liveReminders.allSatisfy { $0.title == "GiriStair" && $0.eventID == live.id && $0.body == "生の会 / 市民会館 第2会議室\n終了21:00" },
+                      "meeting notices include the name, venue, room and end time")
             var openFirst = preferences; openFirst.beforeBase = "open"; openFirst.beforeMinutes = 15; openFirst.dayNotify = false
             let openReminders = planNativeReminders(events: [live], preferences: openFirst, now: base)
-            try check(openReminders.count == 1 && openReminders[0].date == live.opensAt?.addingTimeInterval(-900) && openReminders[0].body.contains("開場"), "the before-meeting notice can count from the doors opening")
+            try check(openReminders.count == 1 && openReminders[0].date == live.opensAt?.addingTimeInterval(-900)
+                      && openReminders[0].subtitle == "開場15分前　開場18:30 開始19:00", "the before-meeting notice can count from the doors opening")
+            var shortMeeting = GiriEvent(title: "短考の会"); shortMeeting.eventFormat = .onlineShort; shortMeeting.eventDate = live.eventDate
+            let timeUnknown = planNativeReminders(events: [shortMeeting], preferences: preferences, now: base)
+            try check(timeUnknown.count == 1 && timeUnknown[0].subtitle == "本日の大喜利　時刻未定" && timeUnknown[0].body == shortMeeting.title,
+                      "a date alone never shows midnight or an empty venue")
+            shortMeeting.startsAt = shortMeeting.eventDate?.addingTimeInterval(300)
+            let previousNight = planNativeReminders(events: [shortMeeting], preferences: openFirst, now: base)
+            try check(previousNight.first?.subtitle == "開始15分前　開始" + GiriDateText.monthDay(shortMeeting.startsAt) + " 0:05",
+                      "without doors the notice uses the start and identifies the day across midnight")
             var long = GiriEvent(title: "長考"); long.eventFormat = .onlineLong
             var longRound = EventRound(id: "long-round"); longRound.submissionEnd = hour(24); longRound.votingEnd = hour(72)
+            long.meetingType = .tournament; longRound.name = "予選"; longRound.promptNumber = 2
+            long.affiliation = "1部"; long.block = "A組"; longRound.block = "A組"
             long.rounds = [longRound]
             var deadlines = preferences; deadlines.deadlineLeadMinutes = 120; deadlines.deadlineAtNotify = true
             let longReminders = planNativeReminders(events: [long], preferences: deadlines, now: base)
             try check(longReminders.contains { $0.id.hasSuffix("submission") && $0.date == hour(22) } && longReminders.contains { $0.id.hasSuffix("submission-at") && $0.date == hour(24) }
                       && longReminders.contains { $0.id.hasSuffix("voting-at") && $0.date == hour(72) }, "long-think deadlines have separate before and on-time notices")
+            try check(longReminders.count == 4 && longReminders.allSatisfy {
+                let deadline = $0.subtitle.hasPrefix("投稿締切") ? hour(24) : hour(72)
+                return $0.body == GiriDateText.dateTime(deadline) + "\n長考\n予選・2回目・1部・A組"
+            }, "advance and exact notices show each deadline and preserve the stage, prompt, affiliation and block")
             var onlyAt = deadlines; onlyAt.deadlineBeforeNotify = false
             try check(!planNativeReminders(events: [long], preferences: onlyAt, now: base).contains { $0.id.hasSuffix(":submission") || $0.id.hasSuffix(":voting") }, "the before-deadline notice can be turned off alone")
 
@@ -2884,6 +2910,8 @@ struct DomainRegression {
             let reminders = planNativeReminders(events: [entryCup], preferences: prefs, now: base)
             try check(reminders.contains { $0.id.hasSuffix(":entry-end") && $0.date == base.addingTimeInterval(4 * 86400 - 3600) }
                       && reminders.contains { $0.id.hasSuffix(":entry-start") }, "entry start and deadline notices are both planned")
+            try check(reminders.contains { $0.subtitle == "エントリー締切の1時間前" && $0.body.hasPrefix(GiriDateText.dateTime(entryCup.entryEnd)) },
+                      "the entry deadline notice displays the closing time")
             var noEnd = prefs; noEnd.entryEndNotify = false
             try check(!planNativeReminders(events: [entryCup], preferences: noEnd, now: base).contains { $0.id.hasSuffix(":entry-end") }, "the deadline notice can be turned off")
             let oldPrefs = try JSONDecoder().decode(AppPreferences.self, from: Data("{}".utf8))
