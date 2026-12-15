@@ -613,80 +613,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ]),
-            _section('support', 'サポート', CupertinoIcons.question_circle, StairColors.venue, [
-              _link(
-                'はじめにガイド',
-                () => _guide('はじめにガイド', const [
-                  (
-                    '登録',
-                    '生大喜利・ネット大喜利を選び、会の名前や日付を入力して保存します。参加後は「参加済み」に変更すると集計に反映されます。',
-                  ),
-                  (
-                    '参加者',
-                    '1人ずつ入力するほか、コピーした名簿や画像からまとめて追加できます。読み取り結果を確認してから追加してください。設定の大喜利プレイヤー一覧でフリガナを編集できます。',
-                  ),
-                  (
-                    '記録を残す',
-                    '大会の順位・結果は戦績、回答案やお題案は思考から振り返れます。設定の共有ページから画像を作成できます。',
-                  ),
-                ]),
-              ),
-              _link(
-                '使い方ガイド',
-                () => _guide('使い方ガイド', const [
-                  ('予定と記録', '一覧から記録を開いて編集できます。生大喜利の時刻がわからないときは日付だけを登録できます。'),
-                  (
-                    '集計',
-                    '「参加済み」の記録を対象に参加回数や会場別の回数を集計します。一緒に参加した人の回数は同席回数で、対戦成績ではありません。',
-                  ),
-                  (
-                    '思考メモ',
-                    '投稿期間中のネット大喜利に回答メモを付けられます。期間が終了したり会を削除したりしても、メモ本文は残ります。',
-                  ),
-                  (
-                    'バックアップ',
-                    'データ管理からJSONを保存してください。復元すると現在の記録全体が置き換わります。アプリを削除すると端末内の記録も失われるため、定期的な保存をおすすめします。',
-                  ),
-                ]),
-              ),
-              _link(
-                '利用規約・プライバシーポリシー',
-                () => _openSupportPage(
-                  'https://livestair-support.github.io/livestair-policy/giristair/',
+            _section(
+              'support',
+              'サポート',
+              CupertinoIcons.question_circle,
+              StairColors.venue,
+              [
+                _link(
+                  'はじめにガイド',
+                  () => _guide('はじめにガイド', const [
+                    (
+                      '登録',
+                      '生大喜利・ネット大喜利を選び、会の名前や日付を入力して保存します。参加後は「参加済み」に変更すると集計に反映されます。',
+                    ),
+                    (
+                      '参加者',
+                      '1人ずつ入力するほか、コピーした名簿や画像からまとめて追加できます。読み取り結果を確認してから追加してください。設定の大喜利プレイヤー一覧でフリガナを編集できます。',
+                    ),
+                    (
+                      '記録を残す',
+                      '大会の順位・結果は戦績、回答案やお題案は思考から振り返れます。設定の共有ページから画像を作成できます。',
+                    ),
+                  ]),
                 ),
-                detail: '外部サイト',
-              ),
-              _link(
-                'サポート・お問い合わせ',
-                () => _openSupportPage(
-                  'https://livestair-support.github.io/support/giristair/',
+                _link(
+                  '使い方ガイド',
+                  () => _guide('使い方ガイド', const [
+                    ('予定と記録', '一覧から記録を開いて編集できます。生大喜利の時刻がわからないときは日付だけを登録できます。'),
+                    (
+                      '集計',
+                      '「参加済み」の記録を対象に参加回数や会場別の回数を集計します。一緒に参加した人の回数は同席回数で、対戦成績ではありません。',
+                    ),
+                    (
+                      '思考メモ',
+                      '投稿期間中のネット大喜利に回答メモを付けられます。期間が終了したり会を削除したりしても、メモ本文は残ります。',
+                    ),
+                    (
+                      'バックアップ',
+                      'データ管理からJSONを保存してください。復元すると現在の記録全体が置き換わります。アプリを削除すると端末内の記録も失われるため、定期的な保存をおすすめします。',
+                    ),
+                  ]),
                 ),
-                detail: '外部サイト',
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+                _link(
+                  '利用規約・プライバシーポリシー',
+                  () => _openSupportPage(
+                    'https://livestair-support.github.io/livestair-policy/giristair/',
+                  ),
+                  detail: '外部サイト',
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'バージョン',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                _link(
+                  'サポート・お問い合わせ',
+                  () => _openSupportPage(
+                    'https://livestair-support.github.io/support/giristair/',
+                  ),
+                  detail: '外部サイト',
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'バージョン',
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                    FutureBuilder<String>(
-                      future: _version,
-                      builder: (context, snapshot) =>
-                          Text(snapshot.data ?? '—'),
-                    ),
-                  ],
+                      FutureBuilder<String>(
+                        future: _version,
+                        builder: (context, snapshot) =>
+                            Text(snapshot.data ?? '—'),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ]),
+              ],
+            ),
           ],
         );
       },
