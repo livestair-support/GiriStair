@@ -42,6 +42,15 @@ void main() {
     expect(find.text('保存について'), findsNothing);
     expect(find.text('大喜利をする人の、予定と記録と思考。'), findsNothing);
     expect(find.text('0.2.0'), findsOneWidget);
+    expect(find.text('利用規約・プライバシーポリシー'), findsOneWidget);
+    expect(find.text('サポート・お問い合わせ'), findsOneWidget);
+    expect(find.text('外部サイト'), findsNWidgets(2));
+    await tester.tap(find.text('サポート'));
+    await tester.pumpAndSettle();
+    expect(find.text('外部サイト'), findsNothing);
+    await tester.tap(find.text('サポート'));
+    await tester.pumpAndSettle();
+    expect(find.text('外部サイト'), findsNWidgets(2));
     expect(find.text('バックアップを保存'), findsNothing);
     expect(find.byType(CupertinoSwitch), findsNothing);
 

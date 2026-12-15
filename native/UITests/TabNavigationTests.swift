@@ -8,6 +8,27 @@ final class TabNavigationTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testSettingsShowsBothSupportLinks() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-tab-navigation"]
+        app.launch()
+        let settings = app.tabBars.buttons["設定"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 5))
+
+        let items = app.descendants(matching: .any)
+        let policy = items.matching(identifier: "support.policy").firstMatch
+        let contact = items.matching(identifier: "support.contact").firstMatch
+        for _ in 0..<5 {
+            if contact.exists && contact.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(policy.isHittable)
+        XCTAssertTrue(contact.isHittable)
+        XCTAssertLessThan(policy.frame.minY, contact.frame.minY)
+    }
+
     func testFormatsWithoutSiteCardsRemainResponsive() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--uitest-tab-navigation", "--uitest-minimal-navigation", "--uitest-without-sites"]

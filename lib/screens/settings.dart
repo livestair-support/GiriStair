@@ -1,11 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
 import '../notifications.dart';
@@ -287,6 +288,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     ),
   );
+
+  Future<void> _openSupportPage(String url) async {
+    final uri = Uri.parse(url);
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
+          mounted) {
+        showStairMessage(context, 'リンクを開けませんでした。', error: true);
+      }
+    } catch (_) {
+      if (mounted) showStairMessage(context, 'リンクを開けませんでした。', error: true);
+    }
+  }
 
   void _guide(String title, List<(String, String)> sections) =>
       _push(_GuideScreen(title: title, sections: sections));
@@ -637,23 +650,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ]),
               ),
               _link(
-                'プライバシーについて',
-                () => _guide('プライバシーについて', const [
-                  (
-                    '記録の保存',
-                    '参加記録、思考メモ、プレイヤーと設定は、この端末のアプリ専用領域に保存します。アカウントの作成や自動クラウド同期はありません。',
-                  ),
-                  (
-                    '共有とバックアップ',
-                    '共有・バックアップを選んだときは、選択したアプリや保存先へデータを渡します。参加者名やメモなど、画像・ファイルに含まれる内容を確認してから共有してください。',
-                  ),
-                  (
-                    '画像の読み取り',
-                    '参加者を読み取る画像は、選択した画像から端末上で文字を認識します。読み取った内容は、確認して追加するまで記録に保存されません。',
-                  ),
-                ]),
+                '利用規約・プライバシーポリシー',
+                () => _openSupportPage(
+                  'https://livestair-support.github.io/livestair-policy/giristair/',
+                ),
+                detail: '外部サイト',
               ),
-              _link('サポート・お問い合わせ', () => _push(const _SupportScreen())),
+              _link(
+                'サポート・お問い合わせ',
+                () => _openSupportPage(
+                  'https://livestair-support.github.io/support/giristair/',
+                ),
+                detail: '外部サイト',
+              ),
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -703,47 +712,6 @@ class _GuideScreen extends StatelessWidget {
             accent: StairColors.venue,
             child: Text(body, style: const TextStyle(height: 1.6)),
           ),
-      ],
-    ),
-  );
-}
-
-class _SupportScreen extends StatelessWidget {
-  const _SupportScreen();
-  static const _url = 'https://github.com/livestair-support/GiriStair/issues';
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: StairNavigationBar(title: const Text('サポート・お問い合わせ')),
-    body: ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        StairSection(
-          title: '不具合・ご要望',
-          icon: CupertinoIcons.chat_bubble,
-          accent: StairColors.venue,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'GiriStairのGitHub Issuesに、操作した画面や発生した内容をお送りください。投稿にはGitHubアカウントが必要です。',
-              ),
-              const SizedBox(height: 16),
-              const SelectableText(_url),
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(const ClipboardData(text: _url));
-                  if (context.mounted) {
-                    showStairMessage(context, '問い合わせ先をコピーしました');
-                  }
-                },
-                icon: const Icon(CupertinoIcons.doc_on_clipboard),
-                label: const Text('問い合わせ先をコピー'),
-              ),
-            ],
-          ),
-        ),
       ],
     ),
   );
