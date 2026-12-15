@@ -64,8 +64,10 @@ struct GiriSettingsView: View {
             }
             settingSection("support", "サポート", "questionmark.circle", AppSectionAccent.venue) {
                 settingsValueRow(title: "使い方ガイド", value: "準備中")
-                settingsValueRow(title: "利用規約・プライバシーポリシー", value: "準備中")
-                settingsValueRow(title: "サポート・お問い合わせ", value: "準備中")
+                supportLink("利用規約・プライバシーポリシー", destination: "https://livestair-support.github.io/livestair-policy/giristair/")
+                    .accessibilityIdentifier("support.policy")
+                supportLink("サポート・お問い合わせ", destination: "https://livestair-support.github.io/support/giristair/")
+                    .accessibilityIdentifier("support.contact")
                 settingsValueRow(title: "バージョン", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
             }
         }
@@ -83,6 +85,31 @@ struct GiriSettingsView: View {
             Text(title).font(.body).foregroundStyle(.primary)
             Spacer(minLength: 8)
             GiriTimeCapsulePicker(selection: selection) { Date() }
+        }
+    }
+
+    // LiveStair の supportRowLabel と同じく、ブラウザで開く行にだけ外部サイトと矢印を付ける。
+    @ViewBuilder private func supportLink(_ title: String, destination: String) -> some View {
+        if let url = URL(string: destination) {
+            Link(destination: url) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .minimumScaleFactor(0.8)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    Text("外部サイト")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
         }
     }
 

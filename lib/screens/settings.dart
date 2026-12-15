@@ -1,11 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
 import '../notifications.dart';
@@ -287,6 +288,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     ),
   );
+
+  Future<void> _openSupportPage(String url) async {
+    final uri = Uri.parse(url);
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
+          mounted) {
+        showStairMessage(context, 'リンクを開けませんでした。', error: true);
+      }
+    } catch (_) {
+      if (mounted) showStairMessage(context, 'リンクを開けませんでした。', error: true);
+    }
+  }
 
   void _guide(String title, List<(String, String)> sections) =>
       _push(_GuideScreen(title: title, sections: sections));
@@ -600,84 +613,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ]),
-            _section('support', 'サポート', CupertinoIcons.question_circle, StairColors.venue, [
-              _link(
-                'はじめにガイド',
-                () => _guide('はじめにガイド', const [
-                  (
-                    '登録',
-                    '生大喜利・ネット大喜利を選び、会の名前や日付を入力して保存します。参加後は「参加済み」に変更すると集計に反映されます。',
-                  ),
-                  (
-                    '参加者',
-                    '1人ずつ入力するほか、コピーした名簿や画像からまとめて追加できます。読み取り結果を確認してから追加してください。設定の大喜利プレイヤー一覧でフリガナを編集できます。',
-                  ),
-                  (
-                    '記録を残す',
-                    '大会の順位・結果は戦績、回答案やお題案は思考から振り返れます。設定の共有ページから画像を作成できます。',
-                  ),
-                ]),
-              ),
-              _link(
-                '使い方ガイド',
-                () => _guide('使い方ガイド', const [
-                  ('予定と記録', '一覧から記録を開いて編集できます。生大喜利の時刻がわからないときは日付だけを登録できます。'),
-                  (
-                    '集計',
-                    '「参加済み」の記録を対象に参加回数や会場別の回数を集計します。一緒に参加した人の回数は同席回数で、対戦成績ではありません。',
-                  ),
-                  (
-                    '思考メモ',
-                    '投稿期間中のネット大喜利に回答メモを付けられます。期間が終了したり会を削除したりしても、メモ本文は残ります。',
-                  ),
-                  (
-                    'バックアップ',
-                    'データ管理からJSONを保存してください。復元すると現在の記録全体が置き換わります。アプリを削除すると端末内の記録も失われるため、定期的な保存をおすすめします。',
-                  ),
-                ]),
-              ),
-              _link(
-                'プライバシーについて',
-                () => _guide('プライバシーについて', const [
-                  (
-                    '記録の保存',
-                    '参加記録、思考メモ、プレイヤーと設定は、この端末のアプリ専用領域に保存します。アカウントの作成や自動クラウド同期はありません。',
-                  ),
-                  (
-                    '共有とバックアップ',
-                    '共有・バックアップを選んだときは、選択したアプリや保存先へデータを渡します。参加者名やメモなど、画像・ファイルに含まれる内容を確認してから共有してください。',
-                  ),
-                  (
-                    '画像の読み取り',
-                    '参加者を読み取る画像は、選択した画像から端末上で文字を認識します。読み取った内容は、確認して追加するまで記録に保存されません。',
-                  ),
-                ]),
-              ),
-              _link('サポート・お問い合わせ', () => _push(const _SupportScreen())),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+            _section(
+              'support',
+              'サポート',
+              CupertinoIcons.question_circle,
+              StairColors.venue,
+              [
+                _link(
+                  'はじめにガイド',
+                  () => _guide('はじめにガイド', const [
+                    (
+                      '登録',
+                      '生大喜利・ネット大喜利を選び、会の名前や日付を入力して保存します。参加後は「参加済み」に変更すると集計に反映されます。',
+                    ),
+                    (
+                      '参加者',
+                      '1人ずつ入力するほか、コピーした名簿や画像からまとめて追加できます。読み取り結果を確認してから追加してください。設定の大喜利プレイヤー一覧でフリガナを編集できます。',
+                    ),
+                    (
+                      '記録を残す',
+                      '大会の順位・結果は戦績、回答案やお題案は思考から振り返れます。設定の共有ページから画像を作成できます。',
+                    ),
+                  ]),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'バージョン',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                _link(
+                  '使い方ガイド',
+                  () => _guide('使い方ガイド', const [
+                    ('予定と記録', '一覧から記録を開いて編集できます。生大喜利の時刻がわからないときは日付だけを登録できます。'),
+                    (
+                      '集計',
+                      '「参加済み」の記録を対象に参加回数や会場別の回数を集計します。一緒に参加した人の回数は同席回数で、対戦成績ではありません。',
+                    ),
+                    (
+                      '思考メモ',
+                      '投稿期間中のネット大喜利に回答メモを付けられます。期間が終了したり会を削除したりしても、メモ本文は残ります。',
+                    ),
+                    (
+                      'バックアップ',
+                      'データ管理からJSONを保存してください。復元すると現在の記録全体が置き換わります。アプリを削除すると端末内の記録も失われるため、定期的な保存をおすすめします。',
+                    ),
+                  ]),
+                ),
+                _link(
+                  '利用規約・プライバシーポリシー',
+                  () => _openSupportPage(
+                    'https://livestair-support.github.io/livestair-policy/giristair/',
+                  ),
+                  detail: '外部サイト',
+                ),
+                _link(
+                  'サポート・お問い合わせ',
+                  () => _openSupportPage(
+                    'https://livestair-support.github.io/support/giristair/',
+                  ),
+                  detail: '外部サイト',
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'バージョン',
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                    FutureBuilder<String>(
-                      future: _version,
-                      builder: (context, snapshot) =>
-                          Text(snapshot.data ?? '—'),
-                    ),
-                  ],
+                      FutureBuilder<String>(
+                        future: _version,
+                        builder: (context, snapshot) =>
+                            Text(snapshot.data ?? '—'),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ]),
+              ],
+            ),
           ],
         );
       },
@@ -703,47 +720,6 @@ class _GuideScreen extends StatelessWidget {
             accent: StairColors.venue,
             child: Text(body, style: const TextStyle(height: 1.6)),
           ),
-      ],
-    ),
-  );
-}
-
-class _SupportScreen extends StatelessWidget {
-  const _SupportScreen();
-  static const _url = 'https://github.com/livestair-support/GiriStair/issues';
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: StairNavigationBar(title: const Text('サポート・お問い合わせ')),
-    body: ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        StairSection(
-          title: '不具合・ご要望',
-          icon: CupertinoIcons.chat_bubble,
-          accent: StairColors.venue,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'GiriStairのGitHub Issuesに、操作した画面や発生した内容をお送りください。投稿にはGitHubアカウントが必要です。',
-              ),
-              const SizedBox(height: 16),
-              const SelectableText(_url),
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(const ClipboardData(text: _url));
-                  if (context.mounted) {
-                    showStairMessage(context, '問い合わせ先をコピーしました');
-                  }
-                },
-                icon: const Icon(CupertinoIcons.doc_on_clipboard),
-                label: const Text('問い合わせ先をコピー'),
-              ),
-            ],
-          ),
-        ),
       ],
     ),
   );
