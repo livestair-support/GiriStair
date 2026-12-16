@@ -444,13 +444,8 @@ struct GiriSitePeriodActions: View {
                 scheduleRow("投票", start: cycle.round.votingStart, end: cycle.round.votingEnd)
             }
             if let event = cycle.event, cycle.isJoined {
-                Button {
-                    let round = event.effectiveRounds.first { $0.id == cycle.round.id } ?? event.effectiveRounds.first
-                    navigation.openPrompt(eventID: event.id, roundID: round?.id)
-                } label: {
-                    Label("お題/回答を開く", systemImage: "lightbulb").font(.subheadline)
-                }
-                .buttonStyle(.borderless).tint(accentActionColor)
+                let round = event.effectiveRounds.first { $0.id == cycle.round.id } ?? event.effectiveRounds.first
+                GiriRoundPromptActions(event: event, roundID: round?.id).font(.subheadline)
                 if ended {
                     Button { if let onRoute { onRoute(.cycleResult(event.id)) } else { resultEvent = event } } label: {
                         HStack {

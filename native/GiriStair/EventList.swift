@@ -239,6 +239,7 @@ struct GiriListView: View {
             ForEach(visibleSites) { record in
                 // 0.35：大会のカードと同じ形のサイトのカード。押すとサイト詳細（回ごとの日程と「投稿する」）を開く。
                 Button { siteRoute = .detail(record.id) } label: { GiriSiteListCard(site: record, now: now) }
+                    .accessibilityIdentifier("list.site." + record.id)
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: record.id == visibleSites.first?.id ? 2 : 6, leading: 18, bottom: 6, trailing: 18))
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)

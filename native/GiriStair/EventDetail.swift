@@ -710,9 +710,7 @@ struct GiriEventDetail: View {
             scheduleValue("投票開始", round.votingStart)
             scheduleValue("投票締切", round.votingEnd)
             NavigationLink("日程を編集") { GiriRoundEditor(eventID: eventID, round: round) }
-            Button { navigation.openPrompt(eventID: eventID, roundID: round.id) } label: {
-                Label("この回のお題/回答を開く", systemImage: "lightbulb")
-            }.tint(accentActionColor)
+            GiriRoundPromptActions(event: event, roundID: round.id)
             if event.meetingType == .tournament {
                 Button { navigation.openResultEntry(eventID, roundID: round.id) } label: {
                     HStack {

@@ -95,13 +95,13 @@ struct GiriSettingsView: View {
                 HStack(spacing: 6) {
                     Text(title)
                         .font(.body)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color(uiColor: .label))
                         .minimumScaleFactor(0.8)
                         .layoutPriority(1)
                     Spacer(minLength: 8)
                     Text("外部サイト")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                         .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
@@ -110,6 +110,9 @@ struct GiriSettingsView: View {
                 }
                 .contentShape(Rectangle())
             }
+            // List のリンクに、アプリの操作色が行全体へ付かないようにする。
+            .buttonStyle(.plain)
+            .tint(Color(uiColor: .label))
         }
     }
 

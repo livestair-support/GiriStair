@@ -2894,6 +2894,16 @@ func giriParticipationOrdered(_ notes: [ThoughtNote]) -> [ThoughtNote] {
     notes.filter(\.isParticipatingPrompt) + notes.filter { !$0.isParticipatingPrompt }
 }
 
+/// 回の一覧・詳細・結果で、同じお題を同じ順で扱う。参加していないお題も開ける。
+func giriAnswerPrompts(in notes: [ThoughtNote], eventID: String, roundID: String? = nil) -> [ThoughtNote] {
+    let matches = notes.filter { note in
+        note.kind == .answers && note.eventId == eventID && (roundID == nil || (note.roundId ?? "legacy") == roundID)
+    }
+    return giriParticipationOrdered(matches.sorted {
+        $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+    })
+}
+
 /// 他人の回答（ツボ）を1つ足す。回答者がなければ足さない。
 func giriNoteAddingOtherAnswer(_ note: ThoughtNote, answerer: String, text: String, now: Date = Date()) -> ThoughtNote? {
     let name = answerer.trimmingCharacters(in: .whitespacesAndNewlines)

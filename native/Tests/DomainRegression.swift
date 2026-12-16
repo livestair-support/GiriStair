@@ -15,6 +15,21 @@ struct DomainRegression {
             catch { passed += 1; return }
             throw GiriDataError.invalid("Regression accepted invalid input: \(message)")
         }
+        do {
+            var first = ThoughtNote(title: "先", kind: .answers)
+            first.eventId = "event"; first.roundId = "round"
+            var other = ThoughtNote(title: "別の組", kind: .answers)
+            other.eventId = first.eventId; other.roundId = first.roundId; other.participates = false
+            var legacy = ThoughtNote(title: "以前の回", kind: .answers)
+            legacy.eventId = first.eventId
+            var own = ThoughtNote(title: "自作", kind: .prompts)
+            own.eventId = first.eventId; own.roundId = first.roundId
+            let notes = [other, legacy, own, first]
+            try check(giriAnswerPrompts(in: notes, eventID: "event", roundID: "round") == [first, other],
+                      "a single participating prompt does not hide the other prompt")
+            try check(giriAnswerPrompts(in: notes, eventID: "event", roundID: "legacy") == [legacy] &&
+                      giriAnswerPrompts(in: notes, eventID: "other", roundID: "round").isEmpty, "keep legacy and unrelated rounds distinct")
+        }
         // UI dates keep LiveStair's Gregorian Japanese roles and local day.
         do {
         // Build local fixtures in the same calendar/timezone as the UI. On

@@ -523,8 +523,7 @@ struct GiriSiteDetail: View {
 
     /// 1回分の履歴：見出し（お題・回答を開く）→ その回のお題ごとのリンク → 操作。
     private func historyRow(_ event: GiriEvent) -> some View {
-        let prompts = store.notes.filter { $0.eventId == event.id && $0.kind == .answers && !$0.isOthersAnswer }
-            .sorted { $0.createdAt < $1.createdAt }
+        let prompts = giriAnswerPrompts(in: store.notes, eventID: event.id)
         return VStack(alignment: .leading, spacing: 6) {
             Button { openPrompts(event) } label: { historyHeader(event) }
                 .buttonStyle(.plain)
@@ -533,9 +532,7 @@ struct GiriSiteDetail: View {
                     .buttonStyle(.plain)
             }
             HStack(spacing: 16) {
-                Button { openPrompts(event) } label: {
-                    Label(prompts.isEmpty ? "お題・回答を入れる" : "お題を追加", systemImage: "text.bubble")
-                }
+                GiriAddPromptButton(event: event, roundID: event.effectiveRounds.first?.id, source: "history")
                 if event.hasEnded() && !event.siteSkipped {
                     Button { route = .cycleResult(event.id) } label: {
                         Label(event.hasCycleResult ? "結果を直す" : "結果を記録", systemImage: "square.and.pencil")
