@@ -92,7 +92,7 @@ struct DomainRegression {
             let links = [
                 GiriScheduleLink(href: "/events/1/", title: "大喜利", context: "2099年5月10日\n参加予定", heading: "今後の予定"),
                 GiriScheduleLink(href: "/events/1?utm_source=test#summary", title: "次の大喜利", context: "", heading: ""),
-                GiriScheduleLink(href: "/events/2", title: "前の会", context: "2021/04/23\n興味あり", heading: "過去の予定"),
+                GiriScheduleLink(href: "/events/2", title: "前の会", context: "前の会\t2021/04/23\t興味あり", heading: "過去の予定"),
                 GiriScheduleLink(href: "/other/5", title: "別の形式", context: "2020-11-18\nキャンセル待ち", heading: "過去の予定"),
                 GiriScheduleLink(href: "/meetup/3", title: "未定", context: "参加者 10人", heading: ""),
                 GiriScheduleLink(href: "/users/person", title: "大喜利", context: "2021/04/23", heading: ""),
@@ -104,6 +104,11 @@ struct DomainRegression {
             try check(items.filter { $0.period == .past }.map(\.status) == [.interested, .reserve] &&
                       items.first(where: { $0.period == .unknown })?.status == .unknown &&
                       giriScheduleStatus("参加\n不参加") == .unknown, "past schedule order and ambiguous participation")
+            let conflicts = [GiriScheduleLink(href: "/events/1", title: "次の大喜利", context: "不参加", heading: ""),
+                             GiriScheduleLink(href: "/events/4", title: "日付誤り", context: "2026年2月30日", heading: "")]
+            let merged = giriScheduleItems(links + conflicts, page: page)
+            try check(merged.first { $0.url.path.hasPrefix("/events/1") }?.status == .unknown &&
+                      merged.first { $0.url.path == "/events/4" }?.date == nil, "ambiguous links and invalid dates need review")
             var profile = AppPreferences()
             profile.selfName = "本人"
             profile.selfAliases = ["別名"]
@@ -2680,8 +2685,14 @@ struct DomainRegression {
         // 0.40（Phase S）文書の段階：新しい版で保存した文書は表示だけにして、保存・同期・復元・バックアップで上書きしない。同期で取り込む前に退避する。
         do {
             let encoded = try GiriJSON.encode(GiriDocument())
-            try check(giriDocumentFeatureLevel(encoded) == giriSupportedFeatureLevel && giriDocumentFeatureLevel(Data("{}".utf8)) == 0,
-                      "documents carry the level of the version that wrote them")
+            var configured = GiriDocument()
+            configured.preferences.scheduleURLs = ["https://sample.example/users/me"]
+            let protected = try GiriJSON.encode(configured)
+            let reopened = try GiriJSON.decode(protected)
+            try check(giriDocumentFeatureLevel(encoded) == 1 && giriDocumentFeatureLevel(Data("{}".utf8)) == 0 &&
+                      giriDocumentFeatureLevel(protected) == giriSupportedFeatureLevel &&
+                      reopened.preferences.scheduleURLs == configured.preferences.scheduleURLs,
+                      "only documents with schedule sources require the new editor")
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("GiriFeatureLevel-\(UUID().uuidString)")
             let newerDirectory = root.appendingPathComponent("newer"), localDirectory = root.appendingPathComponent("local")
             try FileManager.default.createDirectory(at: newerDirectory, withIntermediateDirectories: true)

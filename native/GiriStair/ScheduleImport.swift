@@ -14,7 +14,8 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
     @Published var error: String?
     @Published var showsPage = false
     @Published var period: GiriSchedulePeriod = .upcoming
-    private var origin: URL?
+    @Published private(set) var currentURL: URL?
+    private(set) var origin: URL?
     private var readTask: Task<Void, Never>?
     lazy var view: WKWebView = {
         let configuration = WKWebViewConfiguration()
@@ -27,6 +28,7 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
     func open(_ url: URL) {
         readTask?.cancel()
         items = []
+        currentURL = nil
         origin = url
         loading = true
         error = nil
@@ -48,11 +50,18 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
             loading = false
             return
         }
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            if action.navigationType == .linkActivated { webView.load(action.request) }
+            return
+        }
         decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         readTask?.cancel()
+        currentURL = nil
+        items = []
         loading = true
         error = nil
     }
@@ -85,10 +94,13 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
                     return giriScheduleItems(links, page: page)
                 }.value
                 guard !Task.isCancelled else { return }
+                currentURL = page
                 items = result
                 if !result.contains(where: { $0.period == period }) { period = result.first?.period ?? .upcoming }
-                showsPage = result.isEmpty
-                if result.isEmpty { error = "会のリンクが見つかりません。元のページで予定の欄を開いて、もう一度読み取ってください。" }
+                showsPage = result.isEmpty || (showsPage && afterLoad && page != origin)
+                if result.isEmpty {
+                    error = "一覧のリンクが見つかりません。元のページで予定の欄か会の詳細を開いてください。"
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = "予定一覧を読み取れませんでした。会のURLからも登録できます。"
@@ -111,21 +123,27 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
             }
             const href = element.href;
             if (typeof href !== "string" || !href.startsWith("https://") || element.closest("nav,footer")) continue;
-            const title = (element.innerText || element.textContent || element.title || "").trim().slice(0, 240);
+            const title = ((element.innerText || element.textContent || "").trim() || element.title ||
+                element.getAttribute("aria-label") || element.querySelector("img[alt]")?.alt || "").slice(0, 240);
             if (!title) continue;
             let row = element;
             for (let i = 0; i < 5 && row.parentElement; i++) {
                 const parent = row.parentElement;
-                if (parent.querySelectorAll("a[href]").length > 6 || parent.textContent.length > 900) break;
-                const paths = new Set(Array.from(parent.querySelectorAll("a[href]"))
+                if (parent.textContent.length > 900) break;
+                const anchors = parent.querySelectorAll("a[href]");
+                if (anchors.length > 6) break;
+                const paths = new Set(Array.from(anchors)
                     .filter(a => /\/(events?|meetups?|contests?|tournaments?|schedules?|ogiri|oogiri)\//i.test(a.pathname))
                     .map(a => a.pathname));
-                if (paths.size > 1) break;
+                if (paths.size > 1 || (paths.size === 0 && anchors.length > 1 && !parent.matches("li,article,tr"))) break;
                 row = parent;
                 if (row.matches("li,article,tr,[itemtype$='Event']")) break;
             }
             const time = row.querySelector("time[datetime]")?.dateTime || "";
-            const context = time + "\n" + (row.innerText || row.textContent || "").slice(0, 900);
+            const markers = Array.from(row.querySelectorAll("img[alt], [aria-label], [title]"))
+                .flatMap(node => [node.alt, node.getAttribute("aria-label"), node.title])
+                .filter(value => value && value.length < 18).slice(0, 12);
+            const context = [time, (row.innerText || row.textContent || "").slice(0, 900), ...markers].join("\n");
             rows.push({href, title, context, heading});
             if (rows.length >= 1500) break;
         }
@@ -162,14 +180,14 @@ struct GiriScheduleImport: View {
     var body: some View {
         Group {
             if let draft {
-                GiriEventPageReview(draft: draft, onApply: onApply)
+                GiriEventPageReview(draft: draft, onCancel: { self.draft = nil }, onApply: onApply)
             } else {
                 page
                     .navigationTitle("参加予定・履歴").navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
                     }
-                    .onAppear { reader.open(source.url) }
+                    .onAppear { if reader.origin == nil { reader.open(source.url) } }
             }
         }
         .giriNavigationBarStyle()
@@ -186,6 +204,15 @@ struct GiriScheduleImport: View {
                 Button(reader.showsPage ? "元のページを閉じる" : "元のページで期間を切り替える") { reader.showsPage.toggle() }
                 if reader.showsPage {
                     GiriScheduleWebPage(view: reader.view).frame(height: 340)
+                    if let url = reader.currentURL, giriScheduleKey(url) != giriScheduleKey(source.url) {
+                        let known = registered.contains(giriScheduleKey(url))
+                        Button {
+                            readDetail(GiriScheduleItem(url: url, title: "", date: nil, period: .unknown, status: .unknown))
+                        } label: {
+                            Label(known ? "この会は登録済みです" : "表示中のページを会の詳細として読む", systemImage: "calendar.badge.plus")
+                        }.disabled(known || reader.loading || selected != nil)
+                        if selected == giriScheduleKey(url) { ProgressView() }
+                    }
                     Button("表示した一覧を読み取る", systemImage: "text.viewfinder") {
                         failure = nil
                         reader.read()
@@ -196,6 +223,7 @@ struct GiriScheduleImport: View {
                     reader.open(source.url)
                 }.disabled(reader.loading)
             }.appSectionCardStyle(accentColor: AppSectionAccent.scan)
+            .disabled(selected != nil)
             if !reader.items.isEmpty && !reader.loading {
                 Section {
                     Picker("期間", selection: $reader.period) {
@@ -248,7 +276,9 @@ struct GiriScheduleImport: View {
                 let status = giriScheduleStatus(for: value, hint: item.status, isSelf: store.preferences.isSelf)
                 value.allowsScheduleReserve = isLive
                 value.scheduleStatus = !isLive && status == .reserve ? .unknown : status
-                if item.period == .past || value.participants.isEmpty { value.watchesParticipants = false }
+                if item.period == .past || value.participants.isEmpty || (value.date.map { $0 < Calendar.current.startOfDay(for: Date()) } ?? false) {
+                    value.watchesParticipants = false
+                }
                 draft = value
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }

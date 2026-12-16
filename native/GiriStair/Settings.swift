@@ -249,7 +249,7 @@ struct GiriSelfProfileEditor: View {
             Section {
                 AppCardSectionTitle(title: "参加予定・履歴のサイト", systemImage: "calendar.badge.plus", accentColor: AppSectionAccent.scan)
                     .listRowSeparator(.hidden)
-                Text("ツイプラなどの公開プロフィールや予定一覧のURLを入れると、登録画面から今後・過去の会を読み取れます。ログイン用のURLは入れないでください。")
+                Text("ツイプラなどの公開プロフィールや予定一覧のURLを入れると、登録画面から今後・過去の会を読み取れます。URLはバックアップ・同期の対象です。ログイン用や限定公開のURLは入れないでください。")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(scheduleURLs.indices, id: \.self) { index in
                     HStack {

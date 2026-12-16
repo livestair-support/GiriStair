@@ -371,10 +371,12 @@ struct GiriEventPageReview: View {
     @State private var draft: GiriEventPageDraft
     @State private var replaceExisting = false
     @State private var copied = false
+    let onCancel: (() -> Void)?
     let onApply: (GiriEventPageDraft, Bool) -> Void
 
-    init(draft: GiriEventPageDraft, onApply: @escaping (GiriEventPageDraft, Bool) -> Void) {
+    init(draft: GiriEventPageDraft, onCancel: (() -> Void)? = nil, onApply: @escaping (GiriEventPageDraft, Bool) -> Void) {
         _draft = State(initialValue: draft)
+        self.onCancel = onCancel
         self.onApply = onApply
     }
 
@@ -556,7 +558,10 @@ struct GiriEventPageReview: View {
         .navigationTitle(draft.sourceURL.isEmpty ? "イベントページOCR" : "イベントページの読み取り")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                if let onCancel { Button("一覧に戻る", action: onCancel) }
+                else { Button("キャンセル") { dismiss() } }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("反映") {
                     onApply(draft, replaceExisting)
