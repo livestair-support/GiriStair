@@ -35,6 +35,8 @@ struct GiriThinkingView: View {
     @State private var promptQuick: GiriPromptQuickFilter = .all
     @State private var promptFilter = GiriPromptFilter()
     @State private var showingPromptFilter = false
+    @State private var promptCollapsed = true
+    @State private var answerCollapsed = true
     /// 0.40：保存した絞り込みの条件（GiriPromptFilterSheet で保存する）。
     @AppStorage("giriSavedPromptFilters") private var savedPromptFiltersText = ""
     @AppStorage("giriPromptSort") private var promptSortRaw = GiriPromptSort.created.rawValue
@@ -130,6 +132,12 @@ struct GiriThinkingView: View {
             }
             consumeDestination()
         }
+        .modifier(GiriFilterReset(tab: 3, title: promptMode ? "お題作成" : "回答",
+                                  enabled: promptMode ? (!promptConditions.isEmpty || promptQuick != .all) : !answerSearch.isEmpty) {
+            if promptMode {
+                promptQuick = .all; promptFilter = GiriPromptFilter(); promptSearch = ""
+            } else { answerSearch = "" }
+        })
         .onChange(of: navigation.thoughtDestination) { _, _ in consumeDestination() }
         .onChange(of: store.preferences.visibleFormatOrder) { previous, next in
             if selectedFormat == previous.first || !next.contains(selectedFormat) { selectedFormat = next.first ?? .live }
@@ -271,7 +279,8 @@ struct GiriThinkingView: View {
 
     /// 0.37：選んだお題（一覧の並びのまま）。
     private var selectedPromptsInOrder: [String] {
-        store.notes.filter { selectedPromptIDs.contains($0.id) }.map(\.id)
+        let chosen = store.notes.filter { selectedPromptIDs.contains($0.id) }
+        return giriSortedPrompts(chosen, sort: GiriPromptSort(rawValue: promptSortRaw) ?? .created, events: store.events).map(\.id)
     }
 
     /// 0.37：自分のお題の行。選んでいる間は、押すと選ぶ／外す。
@@ -343,11 +352,12 @@ struct GiriThinkingView: View {
 
     /// 選んだお題を、会の出題リストの最後に使用予定として足す。
     private func addSelectedPrompts(to event: GiriEvent) {
-        var order = giriPromptSet(eventID: event.id, notes: store.notes).count
+        var order = giriNextPromptOrder(eventID: event.id, notes: store.notes)
         var changed: [ThoughtNote] = []
-        for note in store.notes where selectedPromptIDs.contains(note.id) {
+        for id in selectedPromptsInOrder {
+            guard let note = store.notes.first(where: { $0.id == id }) else { continue }
             changed.append(giriNoteAddingUse(note, eventID: event.id, order: order))
-            order += 1
+            if order < Int.max { order += 1 }
         }
         store.run { try store.saveNotes(changed); playLiveStairSaveFeedback() }
         selectedPromptIDs = []
@@ -358,16 +368,18 @@ struct GiriThinkingView: View {
         let isActive = prompt == promptMode
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Group {
-                    if prompt { promptFilters } else { answerFilters }
-                }
-                .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 12)
                 if prompt {
-                    promptContent
-                } else if selectedFormat == .onlineLong {
-                    longContent(now: now)
+                    let prompts = visiblePrompts(quick: promptQuick, filter: promptFilter)
+                    promptFilters(count: prompts.count)
+                        .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 12)
+                    promptContent(prompts)
                 } else {
-                    formatContent
+                    answerFilters.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 12)
+                    if selectedFormat == .onlineLong {
+                        longContent(now: now)
+                    } else {
+                        formatContent
+                    }
                 }
             }.padding(.bottom, 30)
         }
@@ -381,12 +393,22 @@ struct GiriThinkingView: View {
     private var answerFilters: some View {
         VStack(spacing: 12) {
             GiriFormatPicker(selection: $selectedFormat, formats: store.preferences.visibleFormatOrder, identifier: "thought-format-tabs")
-            AppSearchField(text: $answerSearch, placeholder: "お題・回答・回答者・作題者・会を検索")
+            let count = formatNotes(selectedFormat).filter { thoughtSearchMatches($0, event: eventFor($0), query: answerSearch) }.count
+            GiriFilterCard(accent: AppSectionAccent.memo, count: count, collapsed: $answerCollapsed,
+                           conditions: answerSearch.isEmpty ? [] : ["検索「\(answerSearch)」"]) {
+                AppSearchField(text: $answerSearch, placeholder: "お題・回答・回答者・作題者・会を検索")
+            }
         }
     }
 
     /// 0.37：お題作成モードの上：よく使う切り替え・検索・絞り込み・並び・選択。
-    private var promptFilters: some View {
+    private var promptConditions: [String] {
+        var values = promptFilter.conditionTexts
+        if !promptSearch.isEmpty { values.insert("検索「\(promptSearch)」", at: 0) }
+        return values
+    }
+
+    private func promptFilters(count: Int) -> some View {
         VStack(spacing: 12) {
             Picker("お題の切り替え", selection: $promptQuick) {
                 ForEach(GiriPromptQuickFilter.allCases) { Text($0.title).tag($0) }
@@ -394,10 +416,13 @@ struct GiriThinkingView: View {
             .pickerStyle(.segmented)
             .tint(AppSectionAccent.memo)
             .accessibilityIdentifier("prompt-quick-filter")
-            AppSearchField(text: $promptSearch, placeholder: "お題・メモ・タグ・会・提供先を検索")
+            GiriFilterCard(accent: AppSectionAccent.memo, count: count, collapsed: $promptCollapsed, conditions: promptConditions) {
+                AppSearchField(text: $promptSearch, placeholder: "お題・メモ・タグ・会・提供先を検索")
+                if !promptConditions.isEmpty { AppHeaderConditionSummary(conditions: promptConditions) }
+            }
             HStack(spacing: 14) {
                 Button { showingPromptFilter = true } label: {
-                    Label(promptFilter.activeCount == 0 ? "絞り込み" : "絞り込み \(promptFilter.activeCount)", systemImage: "line.3.horizontal.decrease.circle")
+                    Label(promptFilter.activeCount == 0 ? "詳細条件" : "詳細条件 \(promptFilter.activeCount)", systemImage: "line.3.horizontal.decrease.circle")
                 }
                 if promptFilter.activeCount > 0 {
                     Button("解除") { promptFilter = GiriPromptFilter() }
@@ -447,8 +472,7 @@ struct GiriThinkingView: View {
             .sorted { $0.updatedAt > $1.updatedAt })
     }
 
-    @ViewBuilder private var promptContent: some View {
-        let prompts = visiblePrompts(quick: promptQuick, filter: promptFilter)
+    @ViewBuilder private func promptContent(_ prompts: [ThoughtNote]) -> some View {
         let statistics = giriPromptStatistics(store.notes)
         thoughtSectionHeading("自分のお題", symbol: "lightbulb", count: prompts.count)
         if statistics.created > 0 {
@@ -568,11 +592,11 @@ struct GiriThinkingView: View {
 
     private func activePostingGroups(now: Date) -> [ThoughtPostingGroup] {
         store.events.filter { $0.eventFormat == .onlineLong && $0.isActualParticipant }.flatMap { event in
-            event.effectiveRounds.filter { $0.isSubmissionOpen(now) }.map { round in
-                ThoughtPostingGroup(event: event, round: round,
-                    notes: giriParticipationOrdered(store.notes.filter { note in
-                        note.kind == .answers && thoughtMatches(note, eventID: event.id, roundID: round.id)
-                    }.sorted { $0.updatedAt > $1.updatedAt }))
+            event.effectiveRounds.filter { $0.isSubmissionOpen(now) }.compactMap { round -> ThoughtPostingGroup? in
+                let notes = giriAnswerPrompts(in: store.notes, eventID: event.id, roundID: round.id)
+                let matches = notes.filter { thoughtSearchMatches($0, event: event, query: answerSearch) }
+                if matches.isEmpty && !answerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+                return ThoughtPostingGroup(event: event, round: round, notes: matches)
             }
         }.sorted { ($0.round.submissionEnd ?? .distantFuture) < ($1.round.submissionEnd ?? .distantFuture) }
     }
@@ -1142,12 +1166,8 @@ private struct GiriThoughtNotePage: View {
             if let note {
                 // 固定している時は、締切などの会の情報は出さない。
                 if !pinned && !note.isOwnPrompt { contextSection(note) }
-                if note.kind == .answers {
+                if note.kind == .answers || note.isOwnPrompt {
                     GiriNoteSections(note: note, event: event, mode: $mode, pinned: $pinned)
-                } else if note.kind == .prompts {
-                    // 0.37：自分のお題は、お題・想定回答／他の人の回答に加えて、状態・使用・提供を出す。
-                    GiriNoteSections(note: note, event: event, mode: $mode, pinned: $pinned)
-                    if !pinned { GiriPromptManagementSections(noteID: note.id) }
                 } else {
                     Section { GiriThoughtNoteRows(note: note, event: event, onEdit: { editing = true }) }
                         .appSectionCardStyle(accentColor: AppSectionAccent.memo)
@@ -3190,6 +3210,7 @@ struct GiriNoteSections: View {
                 }
             }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
         }
+        if note.isOwnPrompt && !pinned { GiriPromptManagementSections(noteID: note.id) }
         Section {
             AppCardSectionTitle(title: "回答", systemImage: "text.bubble", accentColor: mode == .own ? AppSectionAccent.artist : AppSectionAccent.favorite)
                 .listRowSeparator(.hidden)

@@ -158,8 +158,26 @@ private struct GiriRootView: View {
         }
     }
 
+    @State private var padTabTaps = GiriTabTaps()
+
+    private func requestTabClear(_ tab: Int) {
+        guard navigation.selectedTab == tab else { return }
+        if tab == 0 { navigation.registrationClearToken += 1 }
+        else { navigation.filterClear.send(tab) }
+    }
+
+    private var tabSelection: Binding<Int> {
+        Binding(get: { navigation.selectedTab }, set: { index in
+            if UIDevice.current.userInterfaceIdiom == .pad,
+               padTabTaps.record(index, at: ProcessInfo.processInfo.systemUptime) {
+                requestTabClear(index)
+            }
+            navigation.selectedTab = index
+        })
+    }
+
     private var tabs: some View {
-        TabView(selection: $navigation.selectedTab) {
+        TabView(selection: tabSelection) {
             NavigationStack { GiriEventEditor(onSaved: { navigation.selectedTab = 1 }) }
                 .id(navigation.dataDeletionToken)
                 .tabItem { Label("登録", systemImage: "plus.circle.fill") }.tag(0)
@@ -177,10 +195,10 @@ private struct GiriRootView: View {
                 .tabItem { Label("設定", systemImage: "gearshape.fill") }.tag(4)
         }
         .background {
-            TabBarDoubleTapObserver(targetTabIndex: 0) {
-                navigation.registrationClearToken += 1
+            if UIDevice.current.userInterfaceIdiom != .pad {
+                TabBarDoubleTapObserver(onDoubleTap: requestTabClear)
+                    .frame(width: 0, height: 0)
             }
-            .frame(width: 0, height: 0)
         }
     }
 
@@ -262,22 +280,12 @@ struct BrandWordmark: View {
     }
 }
 
-// LiveStair ContentView.swift TabBarDoubleTapObserver（登録タブを続けて2回押すと、入力内容を空にする確認を出す）。
-struct TabBarDoubleTapObserver:
-    UIViewControllerRepresentable {
-    
-    let targetTabIndex: Int
-    let onDoubleTap: () -> Void
-    
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            targetTabIndex:
-                targetTabIndex,
-            onDoubleTap:
-                onDoubleTap
-        )
-    }
-    
+// LiveStair のタブ再選択。別のタブや余白を挟んだ操作は連続タップにしない。
+struct TabBarDoubleTapObserver: UIViewControllerRepresentable {
+    let onDoubleTap: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onDoubleTap: onDoubleTap) }
+
     func makeUIViewController(
         context: Context
     ) -> ObserverViewController {
@@ -295,14 +303,8 @@ struct TabBarDoubleTapObserver:
         ObserverViewController,
         context: Context
     ) {
-        context.coordinator
-            .targetTabIndex =
-        targetTabIndex
-        
-        context.coordinator
-            .onDoubleTap =
-        onDoubleTap
-        
+        context.coordinator.onDoubleTap = onDoubleTap
+
         uiViewController.coordinator =
         context.coordinator
         
@@ -373,33 +375,15 @@ struct TabBarDoubleTapObserver:
         NSObject,
         UIGestureRecognizerDelegate {
         
-        var targetTabIndex: Int
-        var onDoubleTap: () -> Void
-        
-        private weak var installedTabBar:
-        UITabBar?
-        
-        private var tapRecognizer:
-        UITapGestureRecognizer?
-        
-        private var lastTargetTapTime:
-        TimeInterval?
-        
-        private let maximumDoubleTapInterval:
-        TimeInterval = 0.55
-        
-        init(
-            targetTabIndex: Int,
-            onDoubleTap:
-            @escaping () -> Void
-        ) {
-            self.targetTabIndex =
-            targetTabIndex
-            
-            self.onDoubleTap =
-            onDoubleTap
+        var onDoubleTap: (Int) -> Void
+        private weak var installedTabBar: UITabBar?
+        private var tapRecognizer: UITapGestureRecognizer?
+        private var taps = GiriTabTaps()
+
+        init(onDoubleTap: @escaping (Int) -> Void) {
+            self.onDoubleTap = onDoubleTap
         }
-        
+
         func installIfNeeded(
             from controller:
             UIViewController
@@ -478,74 +462,22 @@ struct TabBarDoubleTapObserver:
             installedTabBar =
             nil
             
-            lastTargetTapTime =
-            nil
+            taps = GiriTabTaps()
         }
-        
-        @objc
-        private func handleTabBarTap(
-            _ recognizer:
-            UITapGestureRecognizer
-        ) {
-            guard recognizer.state ==
-                .ended
-            else {
-                return
-            }
-            
-            DispatchQueue.main.async {
-                [weak self] in
-                
-                guard
-                    let self,
-                    let tabBar =
-                        self.installedTabBar,
-                    let items =
-                        tabBar.items,
-                    items.indices.contains(
-                        self.targetTabIndex
-                    )
-                else {
-                    return
-                }
-                
-                let targetItem =
-                items[
-                    self.targetTabIndex
-                ]
-                
-                guard tabBar.selectedItem ===
-                        targetItem
-                else {
-                    self.lastTargetTapTime =
-                    nil
-                    
-                    return
-                }
-                
-                let currentTime =
-                ProcessInfo
-                    .processInfo
-                    .systemUptime
-                
-                if let previousTime =
-                    self.lastTargetTapTime,
-                   currentTime -
-                    previousTime <=
-                    self.maximumDoubleTapInterval {
-                    
-                    self.lastTargetTapTime =
-                    nil
-                    
-                    self.onDoubleTap()
-                    
-                } else {
-                    self.lastTargetTapTime =
-                    currentTime
-                }
+
+        @objc private func handleTabBarTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let bar = installedTabBar else { return }
+            var view = bar.hitTest(recognizer.location(in: bar), with: nil)
+            while let current = view, current !== bar, !(current is UIControl) { view = current.superview }
+            guard (view as? UIControl)?.isEnabled == true else { taps = GiriTabTaps(); return }
+            let time = ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.installedTabBar === bar, let selected = bar.selectedItem,
+                      let index = bar.items?.firstIndex(where: { $0 === selected }) else { return }
+                if self.taps.record(index, at: time) { self.onDoubleTap(index) }
             }
         }
-        
+
         func gestureRecognizer(
             _ gestureRecognizer:
             UIGestureRecognizer,

@@ -27,7 +27,9 @@ struct GiriPromptStatusLine: View {
                 if let state = note.promptDraftState {
                     GiriListBadge(text: state.title, color: state.isShelved ? Color.secondary : AppSectionAccent.memo)
                 }
-                GiriListBadge(text: note.promptUsageText, color: note.isPromptUsed ? AppSectionAccent.artist : note.isPromptPlanned ? AppSectionAccent.live : Color.secondary)
+                if !note.isProvidedPrompt || note.isPromptPlanned || note.isPromptUsed {
+                    GiriListBadge(text: note.promptUsageText, color: note.isPromptUsed ? AppSectionAccent.artist : note.isPromptPlanned ? AppSectionAccent.live : Color.secondary)
+                }
                 if note.effectivePromptStyle != .plain && note.effectivePromptStyle != .image {
                     GiriListBadge(text: note.effectivePromptStyle.title, color: AppSectionAccent.song)
                 }
@@ -52,13 +54,37 @@ struct GiriPromptManagementSections: View {
     @State private var editingUse: GiriPromptUseDraft?
     @State private var editingProvision: GiriPromptProvisionDraft?
     @State private var editingDetails = false
+    @State private var collapsed = true
     private var note: ThoughtNote? { store.notes.first { $0.id == noteID } }
 
     var body: some View {
         if let note {
+            Section {
+                AppCardSectionTitle(title: "使い道", systemImage: "calendar.badge.clock", accentColor: AppSectionAccent.live)
+                    .listRowSeparator(.hidden)
+                Button("自分で出題する", systemImage: "list.number") {
+                    var use = GiriPromptUse()
+                    if let id = note.eventId, note.uses.isEmpty, store.events.contains(where: { $0.id == id }) {
+                        use.eventID = id
+                        use.roundID = note.roundId
+                        use.stageID = note.resultStageId
+                    }
+                    editingUse = GiriPromptUseDraft(use: use, isNew: true)
+                }.tint(accentActionColor)
+                Button("人に提供した", systemImage: "paperplane") {
+                    editingProvision = GiriPromptProvisionDraft(provision: GiriPromptProvision(providedAt: Date()), isNew: true)
+                }.tint(accentActionColor)
+                if note.uses.isEmpty && note.provisions.isEmpty && !note.used {
+                    Text("使い道が決まったら、ここから記録できます。").font(.caption).foregroundStyle(.secondary)
+                }
+                if let id = note.eventId, let event = store.events.first(where: { $0.id == id }),
+                   !note.uses.contains(where: { $0.eventID == id }) {
+                    valueRow("以前の関連づけ", event.title)
+                }
+                useRows(note)
+                provisionRows(note)
+            }.appSectionCardStyle(accentColor: AppSectionAccent.live)
             statusSection(note)
-            usesSection(note)
-            provisionsSection(note)
                 .sheet(item: $editingUse) { draft in
                     NavigationStack { GiriPromptUseEditor(noteID: noteID, use: draft.use, isNew: draft.isNew) }
                 }
@@ -83,35 +109,45 @@ struct GiriPromptManagementSections: View {
     private func statusSection(_ note: ThoughtNote) -> some View {
         Section {
             HStack {
-                AppCardSectionTitle(title: "お題の状態", systemImage: "slider.horizontal.3", accentColor: AppSectionAccent.memo,
-                                    infoTitle: "お題の状態について",
-                                    infoMessage: "完成状態・優先・使用・提供はそれぞれ別に持ちます。保留・没のお題は、お題作成の一覧では絞り込みで出します。")
+                AppCardSectionTitle(title: "作題メモ・分類", systemImage: "tag", accentColor: AppSectionAccent.memo)
                 Spacer(minLength: 8)
-                Button("編集") { editingDetails = true }.buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
+                AppHeaderCollapseButton(isCollapsed: $collapsed, tintColor: AppSectionAccent.memo, subject: "作題メモ・分類")
             }
             .listRowSeparator(.hidden)
-            Picker(selection: Binding(get: { note.draftState }, set: { value in save { $0.draftState = value } })) {
-                Text("未設定").tag("")
-                ForEach(GiriPromptDraftState.allCases) { Text($0.title).tag($0.rawValue) }
-            } label: { GiriEditorLabel("完成状態") }
-            .pickerStyle(.menu).tint(.primary)
-            Toggle(isOn: Binding(get: { note.isStarred }, set: { value in save { $0.isStarred = value } })) {
-                GiriEditorLabel("優先（使いたいお題）")
-            }.tint(AppSectionAccent.ticket)
-            if !note.promptTags.isEmpty { valueRow("タグ", note.promptTags.map { "#" + $0 }.joined(separator: " ")) }
-            if !note.coAuthors.isEmpty { valueRow("共同作題者", note.coAuthors.joined(separator: "・")) }
-            if !note.intent.isEmpty { textBlock("出題の意図", note.intent) }
-            if !note.answerDirection.isEmpty { textBlock("想定している回答の方向", note.answerDirection) }
-            if !note.sourceNote.isEmpty { textBlock("出典・元のお題", note.sourceNote) }
-            if let sourceID = note.derivedFromID {
-                Button { navigation.openThought(noteID: sourceID) } label: {
-                    Label(store.notes.contains { $0.id == sourceID } ? "改題の元のお題を開く" : "改題の元のお題（削除済み）", systemImage: "arrow.uturn.left")
+            if collapsed {
+                let details = [note.isStarred ? "優先" : "", note.promptDraftState?.title ?? ""] + note.promptTags.map { "#" + $0 }
+                if details.contains(where: { !$0.isEmpty }) {
+                    Text(details.filter { !$0.isEmpty }.joined(separator: "・")).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .disabled(!store.notes.contains { $0.id == sourceID })
-                .tint(accentActionColor)
+            } else {
+                detailRows(note)
             }
-            Button("このお題を改題する", systemImage: "square.on.square") { revise(note) }.tint(accentActionColor)
         }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+    }
+
+    @ViewBuilder private func detailRows(_ note: ThoughtNote) -> some View {
+        Button("タグ・共同作題者・意図を編集", systemImage: "pencil") { editingDetails = true }.tint(accentActionColor)
+        Picker(selection: Binding(get: { note.draftState }, set: { value in save { $0.draftState = value } })) {
+            Text("未設定").tag("")
+            ForEach(GiriPromptDraftState.allCases) { Text($0.title).tag($0.rawValue) }
+        } label: { GiriEditorLabel("完成状態") }
+        .pickerStyle(.menu).tint(.primary)
+        Toggle(isOn: Binding(get: { note.isStarred }, set: { value in save { $0.isStarred = value } })) {
+            GiriEditorLabel("優先（使いたいお題）")
+        }.tint(AppSectionAccent.ticket)
+        if !note.promptTags.isEmpty { valueRow("タグ", note.promptTags.map { "#" + $0 }.joined(separator: " ")) }
+        if !note.coAuthors.isEmpty { valueRow("共同作題者", note.coAuthors.joined(separator: "・")) }
+        if !note.intent.isEmpty { textBlock("出題の意図", note.intent) }
+        if !note.answerDirection.isEmpty { textBlock("想定している回答の方向", note.answerDirection) }
+        if !note.sourceNote.isEmpty { textBlock("出典・元のお題", note.sourceNote) }
+        if let sourceID = note.derivedFromID {
+            Button { navigation.openThought(noteID: sourceID) } label: {
+                Label(store.notes.contains { $0.id == sourceID } ? "改題の元のお題を開く" : "改題の元のお題（削除済み）", systemImage: "arrow.uturn.left")
+            }
+            .disabled(!store.notes.contains { $0.id == sourceID })
+            .tint(accentActionColor)
+        }
+        Button("このお題を改題する", systemImage: "square.on.square") { revise(note) }.tint(accentActionColor)
     }
 
     /// 改題：本文・画像・種類を引き継いだ新しいお題を作り、元のお題と使用履歴はそのまま残す。
@@ -137,39 +173,32 @@ struct GiriPromptManagementSections: View {
 
     // 使用予定・使用履歴
 
-    private func usesSection(_ note: ThoughtNote) -> some View {
-        Section {
-            AppCardSectionTitle(title: "使用予定・使用履歴", systemImage: "calendar.badge.clock", accentColor: AppSectionAccent.live,
-                                infoTitle: "使用について",
-                                infoMessage: "同じお題を何度でも使えます。使うたびに1件ずつ残します。出題したい相手は、実際に出題した相手とは別に残します。")
-                .listRowSeparator(.hidden)
-            valueRow("使用状況", note.promptUsageText)
-            if note.hasLegacyUseOnly {
-                HStack(spacing: 4) {
-                    Text("以前の使用済みの印").font(.subheadline).foregroundStyle(.secondary)
-                    AppInfoButton(title: "以前の使用済みの印", message: "場所・日付の分からない使用済みの記録です。使った回数には入りません。", tintColor: AppSectionAccent.live)
-                    Spacer(minLength: 8)
-                    Button("外す") { save { $0.used = false } }.buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
-                }
+    @ViewBuilder private func useRows(_ note: ThoughtNote) -> some View {
+        if note.hasLegacyUseOnly {
+            HStack(spacing: 4) {
+                Text("以前の使用済みの印").font(.subheadline).foregroundStyle(.secondary)
+                AppInfoButton(title: "以前の使用済みの印", message: "場所・日付の分からない使用済みの記録です。使った回数には入りません。", tintColor: AppSectionAccent.live)
+                Spacer(minLength: 8)
+                Button("外す") { save { $0.used = false } }.buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
             }
-            let ordered = note.uses.sorted { first, second in
-                let a = giriPromptUseDate(first, events: store.events) ?? first.createdAt
-                let b = giriPromptUseDate(second, events: store.events) ?? second.createdAt
-                return a > b
+        }
+        let planned = note.plannedPromptUses.sorted {
+            (giriPromptUseDate($0, events: store.events) ?? .distantFuture) < (giriPromptUseDate($1, events: store.events) ?? .distantFuture)
+        }
+        let past = note.uses.filter { $0.useState != .planned }.sorted {
+            (giriPromptUseDate($0, events: store.events) ?? $0.createdAt) > (giriPromptUseDate($1, events: store.events) ?? $1.createdAt)
+        }
+        ForEach(planned) { use in useButton(use) }
+        if !past.isEmpty {
+            DisclosureGroup("出題履歴（\(past.count)件）") {
+                ForEach(past) { use in useButton(use) }
             }
-            ForEach(ordered) { use in
-                Button { editingUse = GiriPromptUseDraft(use: use, isNew: false) } label: { useRow(use) }
-                    .buttonStyle(.plain)
-            }
-            HStack(spacing: 16) {
-                Button("使用予定を追加", systemImage: "plus.circle") { editingUse = GiriPromptUseDraft(use: GiriPromptUse(), isNew: true) }
-                Button("使った記録を追加", systemImage: "checkmark.circle") {
-                    var use = GiriPromptUse(); use.state = GiriPromptUseState.used.rawValue
-                    editingUse = GiriPromptUseDraft(use: use, isNew: true)
-                }
-            }
-            .buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
-        }.appSectionCardStyle(accentColor: AppSectionAccent.live)
+        }
+    }
+
+    private func useButton(_ use: GiriPromptUse) -> some View {
+        Button { editingUse = GiriPromptUseDraft(use: use, isNew: false) } label: { useRow(use) }
+            .buttonStyle(.plain)
     }
 
     private func useRow(_ use: GiriPromptUse) -> some View {
@@ -183,6 +212,7 @@ struct GiriPromptManagementSections: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             Text(giriPromptUsePlace(use, events: store.events)).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+            if !use.intentNote.isEmpty { Text(use.intentNote).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             if !use.intendedPlayers.isEmpty {
                 Text("出題したい相手：" + use.intendedPlayers.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -196,31 +226,22 @@ struct GiriPromptManagementSections: View {
 
     // 提供
 
-    private func provisionsSection(_ note: ThoughtNote) -> some View {
-        Section {
-            AppCardSectionTitle(title: "提供", systemImage: "paperplane", accentColor: AppSectionAccent.artist,
-                                infoTitle: "提供について",
-                                infoMessage: "他の人の会・大会にお題を提供した記録です。提供した・採用された・実際に使われた、を分けて残します。提供先の会は参加回数に入りません。")
-                .listRowSeparator(.hidden)
-            if note.provisions.isEmpty {
-                valueRow("提供", "なし")
+    @ViewBuilder private func provisionRows(_ note: ThoughtNote) -> some View {
+        if !note.provisions.isEmpty {
+            DisclosureGroup("提供履歴（\(note.provisions.count)件）") {
+                ForEach(note.provisions.sorted { ($0.providedAt ?? $0.createdAt) > ($1.providedAt ?? $1.createdAt) }) { provision in
+                    Button { editingProvision = GiriPromptProvisionDraft(provision: provision, isNew: false) } label: {
+                        provisionRow(provision, note: note)
+                    }.buttonStyle(.plain)
+                }
             }
-            ForEach(note.provisions.sorted { ($0.providedAt ?? $0.createdAt) > ($1.providedAt ?? $1.createdAt) }) { provision in
-                Button { editingProvision = GiriPromptProvisionDraft(provision: provision, isNew: false) } label: { provisionRow(provision, note: note) }
-                    .buttonStyle(.plain)
-            }
-            Button("提供を記録", systemImage: "plus.circle") {
-                var provision = GiriPromptProvision(); provision.providedAt = Date()
-                editingProvision = GiriPromptProvisionDraft(provision: provision, isNew: true)
-            }
-            .buttonStyle(.borderless).font(.subheadline).tint(accentActionColor)
-        }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
+        }
     }
 
     private func provisionRow(_ provision: GiriPromptProvision, note: ThoughtNote) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                GiriListBadge(text: provision.adoptionState.title, color: provision.adoptionState == .adopted ? AppSectionAccent.artist : Color.secondary)
+                GiriListBadge(text: provision.adoptionState == .unknown ? "提供済み" : provision.adoptionState.title, color: provision.adoptionState == .adopted ? AppSectionAccent.artist : Color.secondary)
                 if provision.usageState != .unknown { GiriListBadge(text: provision.usageState.title, color: AppSectionAccent.live) }
                 Text(GiriDateText.day(provision.providedAt)).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
@@ -228,6 +249,7 @@ struct GiriPromptManagementSections: View {
             }
             Text(provision.recipientName.isEmpty ? "提供先を入れていません" : provision.recipientName).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
             if !provision.organizer.isEmpty { Text("主催：" + provision.organizer).font(.caption).foregroundStyle(.secondary) }
+            if !provision.memo.isEmpty { Text(provision.memo).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             if let snapshot = provision.textSnapshot, !snapshot.isEmpty, snapshot != note.prompt {
                 Text("提供した時の本文：" + snapshot).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -367,29 +389,40 @@ struct GiriPromptUseEditor: View {
     @Environment(\.dismiss) private var dismiss
     let noteID: String
     let isNew: Bool
+    private let original: GiriPromptUse
+    @State private var discard = false
     @State private var draft: GiriPromptUse
     @State private var deleting = false
 
     init(noteID: String, use: GiriPromptUse, isNew: Bool) {
         self.noteID = noteID
         self.isNew = isNew
+        original = use
         _draft = State(initialValue: use)
     }
 
     private var event: GiriEvent? { draft.eventID.flatMap { id in store.events.first { $0.id == id } } }
     private var people: [String] {
         guard let event else { return [] }
-        return event.participants + event.teams.flatMap(\.members)
+        var seen: Set<String> = []
+        return (event.participants + event.teams.flatMap(\.members)).filter {
+            let key = playerSearchKey($0)
+            return !key.isEmpty && seen.insert(key).inserted
+        }
     }
 
     var body: some View {
         Form {
             Section {
-                AppCardSectionTitle(title: "使用", systemImage: "calendar.badge.clock", accentColor: AppSectionAccent.live).listRowSeparator(.hidden)
+                AppCardSectionTitle(title: "出題する会", systemImage: "calendar.badge.clock", accentColor: AppSectionAccent.live).listRowSeparator(.hidden)
                 Picker("状態", selection: $draft.state) {
-                    ForEach(GiriPromptUseState.allCases) { Text($0.title).tag($0.rawValue) }
+                    ForEach(GiriPromptUseState.allCases) { Text($0 == .planned ? "候補" : $0.title).tag($0.rawValue) }
                 }.pickerStyle(.segmented)
-                Picker(selection: Binding(get: { draft.eventID ?? "" }, set: { draft.eventID = $0.isEmpty ? nil : $0; draft.stageID = nil; draft.roundID = nil })) {
+                Picker(selection: Binding(get: { draft.eventID ?? "" }, set: { value in
+                    guard value != (draft.eventID ?? "") else { return }
+                    draft.eventID = value.isEmpty ? nil : value
+                    draft.stageID = nil; draft.roundID = nil; draft.order = nil
+                })) {
                     Text("登録していない会・決めていない").tag("")
                     ForEach(giriPromptEventChoices(store)) { event in Text(giriPromptEventTitle(event)).tag(event.id) }
                 } label: { GiriEditorLabel("会") }
@@ -399,24 +432,44 @@ struct GiriPromptUseEditor: View {
                 } else {
                     TextField("会の名前（任意）", text: $draft.eventName)
                 }
-                OptionalDateRow(title: event == nil ? "日付" : "日付（会と違う時）", selection: $draft.date, components: .date)
-                TextField("出題した組（任意）", text: $draft.block)
+                if event == nil || draft.date != nil {
+                    OptionalDateRow(title: event == nil ? "日付" : "出題日", selection: $draft.date, components: .date)
+                } else {
+                    DisclosureGroup("会と違う日に出題") {
+                        OptionalDateRow(title: "出題日", selection: $draft.date, components: .date)
+                    }
+                }
                 Toggle(isOn: $draft.isSpare) { GiriEditorLabel("予備・延長戦用") }.tint(AppSectionAccent.live)
+                TextField("メモ（任意）", text: $draft.intentNote, axis: .vertical).lineLimit(1...5)
             }.appSectionCardStyle(accentColor: AppSectionAccent.live)
 
-            Section {
-                AppCardSectionTitle(title: "出題したい相手", systemImage: "person.crop.circle.badge.questionmark", accentColor: AppSectionAccent.memo,
-                                    infoTitle: "出題したい相手について",
-                                    infoMessage: "出題したい相手は意図のメモです。実際に出題した相手・回答した人としては数えません。")
-                    .listRowSeparator(.hidden)
-                GiriNamesField(title: "", names: $draft.intendedPlayers, priorityNames: people)
-                TextField("出題したい組（任意）", text: $draft.intendedBlock)
-                TextField("出題したい理由・意図（任意）", text: $draft.intentNote, axis: .vertical).lineLimit(1...4)
-            }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+            if draft.useState == .planned || !draft.intendedPlayers.isEmpty || !draft.intendedBlock.isEmpty {
+                Section {
+                    AppCardSectionTitle(title: "出題したい相手・組", systemImage: "person.2", accentColor: AppSectionAccent.memo)
+                        .listRowSeparator(.hidden)
+                    HStack {
+                        TextField("例　準決勝・Aブロック", text: $draft.intendedBlock)
+                        if let event, let stages = store.appliedRule(for: event)?.stages, !stages.isEmpty {
+                            Menu("ルールから") {
+                                ForEach(stages) { stage in
+                                    Button(stage.name.isEmpty ? "段階" : stage.name) { draft.intendedBlock = stage.name }
+                                }
+                            }
+                        }
+                    }
+                    participantMenu($draft.intendedPlayers)
+                    GiriNamesField(title: "", names: $draft.intendedPlayers, priorityNames: people)
+                }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+            }
 
             if draft.useState == .used {
                 Section {
                     AppCardSectionTitle(title: "実際に出題した相手", systemImage: "person.2", accentColor: AppSectionAccent.artist).listRowSeparator(.hidden)
+                    TextField("出題した組（任意）", text: $draft.block)
+                    if draft.actualPlayers.isEmpty && !draft.intendedPlayers.isEmpty {
+                        Button("予定の相手を入れる") { draft.actualPlayers = draft.intendedPlayers }
+                    }
+                    participantMenu($draft.actualPlayers)
                     GiriNamesField(title: "", names: $draft.actualPlayers, priorityNames: people)
                 }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
                 reviewSection
@@ -430,14 +483,34 @@ struct GiriPromptUseEditor: View {
         }
         .appEditorFormStyle()
         .giriNavigationBarStyle()
-        .navigationTitle(isNew ? "使用を追加" : "使用を編集")
+        .navigationTitle("自分で出題")
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(draft != original)
+        .giriDiscardChangesAlert(isPresented: $discard) { dismiss() }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("キャンセル") { if draft != original { discard = true } else { dismiss() } }
+            }
             ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).fontWeight(.bold) }
         }
         .giriDeleteAlert("使用の記録を削除しますか？", isPresented: $deleting, message: "お題そのものは残ります。") {
             update { note in note.uses.removeAll { $0.id == draft.id } }
+        }
+    }
+
+    @ViewBuilder private func participantMenu(_ names: Binding<[String]>) -> some View {
+        if !people.isEmpty {
+            Menu("参加者から選ぶ", systemImage: "person.crop.circle.badge.plus") {
+                ForEach(people, id: \.self) { name in
+                    let key = playerSearchKey(name)
+                    Toggle(name, isOn: Binding(get: {
+                        names.wrappedValue.contains { playerSearchKey($0) == key }
+                    }, set: { on in
+                        names.wrappedValue.removeAll { playerSearchKey($0) == key }
+                        if on { names.wrappedValue.append(name) }
+                    }))
+                }
+            }.menuActionDismissBehavior(.disabled).tint(accentActionColor)
         }
     }
 
@@ -559,8 +632,8 @@ struct GiriPromptUseEditor: View {
             value.review = review.isEmpty ? nil : review
         }
         value.updatedAt = Date()
-        if isNew, let eventID = value.eventID, value.order == nil {
-            value.order = giriPromptSet(eventID: eventID, notes: store.notes).count
+        if let eventID = value.eventID, value.order == nil {
+            value.order = giriNextPromptOrder(eventID: eventID, notes: store.notes)
         }
         let saved = value
         update { note in
@@ -588,12 +661,15 @@ struct GiriPromptProvisionEditor: View {
     @Environment(\.dismiss) private var dismiss
     let noteIDs: [String]
     let isNew: Bool
+    private let original: GiriPromptProvision
+    @State private var discard = false
     @State private var draft: GiriPromptProvision
     @State private var deleting = false
 
     init(noteIDs: [String], provision: GiriPromptProvision, isNew: Bool) {
         self.noteIDs = noteIDs
         self.isNew = isNew
+        original = provision
         _draft = State(initialValue: provision)
     }
 
@@ -604,42 +680,38 @@ struct GiriPromptProvisionEditor: View {
                                     infoTitle: "提供について",
                                     infoMessage: "提供先の会は登録しなくても記録できます。登録した会に結んでも、その会の参加回数・戦績には入りません。")
                     .listRowSeparator(.hidden)
-                TextField("提供先の会・大会・サイト", text: $draft.recipientName)
-                Picker(selection: Binding(get: { draft.eventID ?? "" }, set: { value in
-                    draft.eventID = value.isEmpty ? nil : value
-                    if let event = store.events.first(where: { $0.id == value }), draft.recipientName.isEmpty { draft.recipientName = event.title }
-                })) {
-                    Text("結ばない").tag("")
-                    ForEach(giriPromptEventChoices(store)) { event in Text(giriPromptEventTitle(event)).tag(event.id) }
-                } label: { GiriEditorLabel("登録した会") }
-                .pickerStyle(.menu).tint(.primary)
-                GiriPlayerSuggestionField(title: "主催者・団体", text: $draft.organizer, organizer: true, showsLabel: true, textAlignment: .trailing)
+                TextField("渡した相手・会の名前", text: $draft.recipientName)
                 OptionalDateRow(title: "提供した日", selection: $draft.providedAt, components: .date)
+                TextField("メモ（任意）", text: $draft.memo, axis: .vertical).lineLimit(1...5)
+                DisclosureGroup("登録した会・主催者") {
+                    Picker(selection: Binding(get: { draft.eventID ?? "" }, set: { value in
+                        draft.eventID = value.isEmpty ? nil : value
+                        if let event = store.events.first(where: { $0.id == value }), draft.recipientName.isEmpty { draft.recipientName = event.title }
+                    })) {
+                        Text("結ばない").tag("")
+                        ForEach(giriPromptEventChoices(store)) { event in Text(giriPromptEventTitle(event)).tag(event.id) }
+                    } label: { GiriEditorLabel("登録した会") }
+                    .pickerStyle(.menu).tint(.primary)
+                    GiriPlayerSuggestionField(title: "主催者・団体", text: $draft.organizer, organizer: true, showsLabel: true, textAlignment: .trailing)
+                }
             }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
 
             Section {
-                AppCardSectionTitle(title: "採用・使用", systemImage: "checkmark.seal", accentColor: AppSectionAccent.live,
-                                    infoTitle: "採用・使用について",
-                                    infoMessage: "提供したが使われたか分からない時は「不明」のままにします。不採用とは別に数えます。")
-                    .listRowSeparator(.hidden)
-                Picker("採用", selection: $draft.adoption) {
-                    ForEach(GiriPromptAdoption.allCases) { Text($0.title).tag($0.rawValue) }
-                }.pickerStyle(.segmented)
-                Picker(selection: $draft.usage) {
-                    ForEach(GiriPromptProvisionUsage.allCases) { Text($0.title).tag($0.rawValue) }
-                } label: { GiriEditorLabel("使われたか") }
-                .pickerStyle(.menu).tint(.primary)
-                if draft.usageState == .used {
-                    OptionalDateRow(title: "使われた日", selection: $draft.usedAt, components: .date)
-                    TextField("使われた段階・対戦など（任意）", text: $draft.usedContext)
+                DisclosureGroup("採用・使用が分かったら") {
+                    Picker("採用", selection: $draft.adoption) {
+                        ForEach(GiriPromptAdoption.allCases) { Text($0.title).tag($0.rawValue) }
+                    }.pickerStyle(.segmented)
+                    Picker(selection: $draft.usage) {
+                        ForEach(GiriPromptProvisionUsage.allCases) { Text($0.title).tag($0.rawValue) }
+                    } label: { GiriEditorLabel("使われたか") }
+                    .pickerStyle(.menu).tint(.primary)
+                    if draft.usageState == .used {
+                        OptionalDateRow(title: "使われた日", selection: $draft.usedAt, components: .date)
+                        TextField("使われた段階・対戦など（任意）", text: $draft.usedContext)
+                    }
+                    TextField("感想・フィードバック", text: $draft.feedback, axis: .vertical).lineLimit(1...5)
+                    TextField("関連するURL", text: $draft.url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-            }.appSectionCardStyle(accentColor: AppSectionAccent.live)
-
-            Section {
-                AppCardSectionTitle(title: "メモ", systemImage: "text.alignleft", accentColor: AppSectionAccent.memo).listRowSeparator(.hidden)
-                TextField("感想・フィードバック", text: $draft.feedback, axis: .vertical).lineLimit(1...5)
-                TextField("関連するURL", text: $draft.url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("メモ", text: $draft.memo, axis: .vertical).lineLimit(1...5)
             }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
 
             if !isNew {
@@ -650,10 +722,14 @@ struct GiriPromptProvisionEditor: View {
         }
         .appEditorFormStyle()
         .giriNavigationBarStyle()
-        .navigationTitle(isNew ? "提供を記録" : "提供を編集")
+        .navigationTitle(isNew ? "人に提供した" : "提供を編集")
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(draft != original)
+        .giriDiscardChangesAlert(isPresented: $discard) { dismiss() }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("キャンセル") { if draft != original { discard = true } else { dismiss() } }
+            }
             ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).fontWeight(.bold) }
         }
         .giriDeleteAlert("提供の記録を削除しますか？", isPresented: $deleting, message: "お題そのものは残ります。") {
@@ -989,17 +1065,34 @@ struct GiriPromptSetSection: View {
     let event: GiriEvent
     @State private var picking = false
     @State private var newPrompt = ""
+    @State private var editingEntry: GiriPromptSetEntry?
+    @State private var removing: GiriPromptSetEntry?
+    @State private var confirmRemoval = false
+    @State private var reordering = false
 
     var body: some View {
         let entries = giriPromptSet(eventID: event.id, notes: store.notes)
         Section {
-            GiriEventCardSectionTitle(title: "出題リスト", systemImage: "list.number", accentColor: AppSectionAccent.memo)
-                .listRowSeparator(.hidden)
+            HStack {
+                GiriEventCardSectionTitle(title: "出題リスト", systemImage: "list.number", accentColor: AppSectionAccent.memo)
+                Spacer(minLength: 6)
+                if entries.count > 1 {
+                    Button("並べ替え") { reordering = true }.font(.subheadline).buttonStyle(.borderless).tint(accentActionColor)
+                }
+            }.listRowSeparator(.hidden)
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 if let note = store.notes.first(where: { $0.id == entry.noteID }) {
-                    Button { navigation.openThought(noteID: note.id) } label: { row(index: index, entry: entry, note: note) }
-                        .buttonStyle(.plain)
-                        .contextMenu { menu(entry, index: index, entries: entries) }
+                    HStack(spacing: 10) {
+                        Button { editingEntry = entry } label: { row(index: index, entry: entry, note: note) }
+                            .buttonStyle(.plain)
+                        Menu {
+                            Button("相手・段階を割り振る", systemImage: "person.2") { editingEntry = entry }
+                            Button("お題・回答を見る", systemImage: "lightbulb") { navigation.openThought(noteID: note.id) }
+                            menu(entry)
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(width: 38, height: 38).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).accessibilityLabel("出題の操作")
+                    }
                 }
             }
             HStack(spacing: 8) {
@@ -1012,6 +1105,20 @@ struct GiriPromptSetSection: View {
                 .tint(accentActionColor)
         }
         .appEventDetailCardStyle(accentColor: AppSectionAccent.memo)
+        .sheet(item: $editingEntry) { entry in
+            NavigationStack { GiriPromptUseEditor(noteID: entry.noteID, use: entry.use, isNew: false) }
+        }
+        .sheet(isPresented: $reordering) {
+            NavigationStack { GiriPromptOrderEditor(eventID: event.id, entries: entries) }
+        }
+        .giriDeleteAlert("出題リストから外しますか？", isPresented: $confirmRemoval,
+                         message: "この会での出題記録と振り返りを削除します。お題そのものは残ります。") {
+            guard let entry = removing, var note = store.notes.first(where: { $0.id == entry.noteID }) else { return }
+            note.uses.removeAll { $0.id == entry.use.id }
+            note.updatedAt = Date()
+            store.run { try store.saveNote(note) }
+            removing = nil
+        }
         .sheet(isPresented: $picking) {
             NavigationStack {
                 GiriPromptPickerSheet(excluding: Set(entries.map(\.noteID))) { ids in add(ids) }
@@ -1027,30 +1134,29 @@ struct GiriPromptSetSection: View {
                 Text(note.prompt.isEmpty ? note.title : note.prompt).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
                 HStack(spacing: 6) {
                     GiriListBadge(text: entry.use.useState.title, color: entry.use.useState == .used ? AppSectionAccent.artist : entry.use.useState == .planned ? AppSectionAccent.live : Color.secondary)
-                    if !entry.use.block.isEmpty { Text(entry.use.block).font(.caption).foregroundStyle(.secondary) }
-                    if !entry.use.intendedPlayers.isEmpty { Text("→ " + entry.use.intendedPlayers.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    let place = giriPromptAssignment(entry.use, event: event)
+                    if !place.isEmpty { Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
+                let players = entry.use.useState == .used ? entry.use.actualPlayers : entry.use.intendedPlayers
+                if !players.isEmpty {
+                    Text(players.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                } else if entry.use.useState == .planned {
+                    Text("相手・段階を割り振る").font(.caption).foregroundStyle(accentActionColor)
+                }
+                if !entry.use.intentNote.isEmpty { Text(entry.use.intentNote).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             }
             Spacer(minLength: 4)
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func menu(_ entry: GiriPromptSetEntry, index: Int, entries: [GiriPromptSetEntry]) -> some View {
+    @ViewBuilder private func menu(_ entry: GiriPromptSetEntry) -> some View {
         ForEach(GiriPromptUseState.allCases.filter { $0 != entry.use.useState }) { state in
             Button(state.title + "にする") { updateUse(entry) { $0.state = state.rawValue } }
         }
         Button(entry.use.isSpare ? "予備から外す" : "予備にする") { updateUse(entry) { $0.isSpare.toggle() } }
-        if index > 0 { Button("上へ", systemImage: "arrow.up") { move(entries, from: index, to: index - 1) } }
-        if index < entries.count - 1 { Button("下へ", systemImage: "arrow.down") { move(entries, from: index, to: index + 1) } }
-        Button("出題リストから外す", systemImage: "minus.circle", role: .destructive) {
-            guard var note = store.notes.first(where: { $0.id == entry.noteID }) else { return }
-            note.uses.removeAll { $0.id == entry.use.id }
-            note.updatedAt = Date()
-            store.run { try store.saveNote(note) }
-        }
+        Button("出題リストから外す", systemImage: "minus.circle", role: .destructive) { removing = entry; confirmRemoval = true }
     }
 
     private func updateUse(_ entry: GiriPromptSetEntry, _ change: (inout GiriPromptUse) -> Void) {
@@ -1062,28 +1168,13 @@ struct GiriPromptSetSection: View {
         store.run { try store.saveNote(note); playLiveStairSaveFeedback() }
     }
 
-    /// 並び替え：出題リストの順番を 0 から振り直す。
-    private func move(_ entries: [GiriPromptSetEntry], from: Int, to: Int) {
-        var ordered = entries
-        let item = ordered.remove(at: from)
-        ordered.insert(item, at: to)
-        var notes: [String: ThoughtNote] = [:]
-        for (position, entry) in ordered.enumerated() {
-            guard var note = notes[entry.noteID] ?? store.notes.first(where: { $0.id == entry.noteID }),
-                  let index = note.uses.firstIndex(where: { $0.id == entry.use.id }) else { continue }
-            note.uses[index].order = position
-            notes[entry.noteID] = note
-        }
-        store.run { try store.saveNotes(Array(notes.values)) }
-    }
-
     private func add(_ ids: [String]) {
-        var order = giriPromptSet(eventID: event.id, notes: store.notes).count
+        var order = giriNextPromptOrder(eventID: event.id, notes: store.notes)
         var changed: [ThoughtNote] = []
         for id in ids {
             guard let note = store.notes.first(where: { $0.id == id }) else { continue }
             changed.append(giriNoteAddingUse(note, eventID: event.id, order: order))
-            order += 1
+            if order < Int.max { order += 1 }
         }
         store.run { try store.saveNotes(changed); playLiveStairSaveFeedback() }
     }
@@ -1096,11 +1187,82 @@ struct GiriPromptSetSection: View {
         note.prompt = text
         note.format = event.eventFormat
         note.promptAuthor = store.preferences.selfName
-        note = giriNoteAddingUse(note, eventID: event.id, order: giriPromptSet(eventID: event.id, notes: store.notes).count)
+        note = giriNoteAddingUse(note, eventID: event.id, order: giriNextPromptOrder(eventID: event.id, notes: store.notes))
         store.run {
             try store.saveNote(note)
             playLiveStairSaveFeedback()
             newPrompt = ""
+        }
+    }
+}
+
+/// 予備は別枠で、出題順だけを編集する。移動中は保存せず、確定時にまとめて書く。
+private struct GiriPromptOrderEditor: View {
+    @EnvironmentObject private var store: GiriStore
+    @Environment(\.dismiss) private var dismiss
+    let eventID: String
+    private let original: [String]
+    @State private var discard = false
+    private var changed: Bool { (regular + spares).map(\.id) != original }
+    @State private var regular: [GiriPromptSetEntry]
+    @State private var spares: [GiriPromptSetEntry]
+
+    init(eventID: String, entries: [GiriPromptSetEntry]) {
+        self.eventID = eventID
+        original = entries.map(\.id)
+        _regular = State(initialValue: entries.filter { !$0.use.isSpare })
+        _spares = State(initialValue: entries.filter { $0.use.isSpare })
+    }
+
+    var body: some View {
+        List {
+            rows("出題順", $regular)
+            rows("予備・延長戦用", $spares)
+        }
+        .appIndexListStyle()
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("お題を並べ替え").navigationBarTitleDisplayMode(.inline)
+        .giriNavigationBarStyle()
+        .interactiveDismissDisabled(changed)
+        .giriDiscardChangesAlert(isPresented: $discard) { dismiss() }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("キャンセル") { if changed { discard = true } else { dismiss() } }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    store.run {
+                        let changes = try giriReorderedPrompts(regular + spares, eventID: eventID, notes: store.notes)
+                        if !changes.isEmpty { try store.saveNotes(changes) }
+                        playLiveStairSaveFeedback()
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func rows(_ title: String, _ items: Binding<[GiriPromptSetEntry]>) -> some View {
+        if !items.wrappedValue.isEmpty {
+            Section {
+                AppCardSectionTitle(title: title, systemImage: "list.number", accentColor: AppSectionAccent.memo)
+                    .listRowSeparator(.hidden)
+                ForEach(items.wrappedValue) { entry in
+                    if let note = store.notes.first(where: { $0.id == entry.noteID }) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(note.prompt.isEmpty ? note.title : note.prompt).lineLimit(3)
+                            if let event = store.events.first(where: { $0.id == eventID }) {
+                                let place = giriPromptAssignment(entry.use, event: event)
+                                let names = entry.use.useState == .used ? entry.use.actualPlayers : entry.use.intendedPlayers
+                                Text(([place] + names).filter { !$0.isEmpty }.joined(separator: "・"))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    }
+                }.onMove { indices, destination in
+                    items.wrappedValue.move(fromOffsets: indices, toOffset: destination)
+                }
+            }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
         }
     }
 }

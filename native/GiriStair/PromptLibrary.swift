@@ -319,16 +319,29 @@ func giriPromptUsePlace(_ use: GiriPromptUse, events: [GiriEvent]) -> String {
     let event = use.eventID.flatMap { id in events.first { $0.id == id } }
     var parts: [String] = []
     if let event { parts.append(event.title) } else if !use.eventName.isEmpty { parts.append(use.eventName) } else if use.eventID != nil { parts.append("削除された会") }
-    if let event, let roundID = use.roundID, let round = event.effectiveRounds.first(where: { $0.id == roundID }) {
-        parts.append(round.name)
-    } else if let event, let stageID = use.stageID, let stage = (event.tournamentResult?.stages ?? []).first(where: { $0.id == stageID || $0.stageId == stageID }) {
-        parts.append(stage.name)
+    if let event {
+        let place = giriPromptAssignment(use, event: event)
+        if !place.isEmpty { parts.append(place) }
+    } else {
+        let block = use.useState == .used && !use.block.isEmpty ? use.block : use.intendedBlock
+        if !block.isEmpty { parts.append(block) }
     }
-    if !use.block.isEmpty { parts.append(use.block) }
     return parts.isEmpty ? "会を決めていない" : parts.joined(separator: "・")
 }
 
-/// 最後に使った日（使った記録の日付の新しい方）。
+func giriPromptAssignment(_ use: GiriPromptUse, event: GiriEvent) -> String {
+    var parts: [String] = []
+    if let id = use.roundID, let round = event.effectiveRounds.first(where: { $0.id == id }) {
+        parts.append(round.name)
+    } else if let id = use.stageID, let stage = (event.tournamentResult?.stages ?? []).first(where: { $0.id == id || $0.stageId == id }) {
+        parts.append(stage.name)
+    }
+    if use.useState == .used {
+        if !use.block.isEmpty { parts.append(use.block) }
+    } else if !use.intendedBlock.isEmpty { parts.append(use.intendedBlock) }
+    return parts.filter { !$0.isEmpty }.joined(separator: "・")
+}
+
 func giriPromptLastUsedDate(_ note: ThoughtNote, events: [GiriEvent]) -> Date? {
     note.usedPromptUses.compactMap { giriPromptUseDate($0, events: events) }.max()
 }
@@ -376,6 +389,23 @@ struct GiriPromptFilter: Codable, Equatable {
     var createdTo: Date? = nil
     /// 保留・没のお題も出す（完成状態で保留・没を選んだ時も出す）。
     var includesShelved: Bool = false
+
+    var conditionTexts: [String] {
+        var values = styles.compactMap { GiriPromptStyle(rawValue: $0)?.title }
+        values += draftStates.map { GiriPromptDraftState(rawValue: $0)?.title ?? "未設定" }
+        let usageNames = ["unused": "未使用", "planned": "使用予定", "used": "使用済み"]
+        let provisionNames = ["none": "未提供", "provided": "提供済み", "adopted": "採用", "rejected": "不採用", "unknown": "採用未確認"]
+        values += usage.compactMap { usageNames[$0] }
+        values += provision.compactMap { provisionNames[$0] }
+        values += tags.map { "#" + $0 }
+        if let hasImage { values.append(hasImage ? "画像あり" : "画像なし") }
+        if let hasMemo { values.append(hasMemo ? "メモあり" : "メモなし") }
+        if !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { values.append("作題者：" + author) }
+        if let createdFrom { values.append(GiriDateText.day(createdFrom, compact: true) + "から") }
+        if let createdTo { values.append(GiriDateText.day(createdTo, compact: true) + "まで") }
+        if includesShelved { values.append("保留・没を含む") }
+        return values
+    }
 
     /// 条件の数（見出しに出す）。
     var activeCount: Int {
@@ -429,7 +459,7 @@ func giriPromptMatches(_ note: ThoughtNote, quick: GiriPromptQuickFilter) -> Boo
     switch quick {
     case .all: return true
     case .starred: return note.isStarred
-    case .unused: return !note.isPromptUsed
+    case .unused: return giriPromptUsageKeys(note).contains("unused")
     case .planned: return note.isPromptPlanned
     case .provided: return note.isProvidedPrompt
     }
@@ -468,7 +498,10 @@ func giriPromptSearchMatches(_ note: ThoughtNote, query: String, events: [GiriEv
     var texts = [note.prompt, note.title, note.body, note.intent, note.answerDirection, note.sourceNote, note.promptAuthor, note.memo]
     texts += note.promptTags + note.coAuthors
     texts += note.uses.map { giriPromptUsePlace($0, events: events) }
-    texts += note.provisions.flatMap { [$0.recipientName, $0.organizer] }
+    for use in note.uses {
+        texts += use.intendedPlayers + use.actualPlayers + [use.block, use.intendedBlock, use.intentNote, use.review?.memo ?? ""]
+    }
+    texts += note.provisions.flatMap { [$0.recipientName, $0.organizer, $0.memo, $0.feedback] }
     texts += note.answerRecords.flatMap { [$0.text, $0.answerer] }
     return texts.contains { $0.localizedCaseInsensitiveContains(trimmed) }
 }
@@ -548,6 +581,30 @@ func giriPromptSet(eventID: String, notes: [ThoughtNote]) -> [GiriPromptSetEntry
         case (.none, .some): return false
         default: return first.use.createdAt == second.use.createdAt ? first.id < second.id : first.use.createdAt < second.use.createdAt
         }
+    }
+}
+
+/// 削除で欠番があっても、次のお題は末尾に追加する。
+func giriNextPromptOrder(eventID: String, notes: [ThoughtNote]) -> Int {
+    let highest = giriPromptSet(eventID: eventID, notes: notes).compactMap(\.use.order).max() ?? -1
+    return highest == Int.max ? Int.max : highest + 1
+}
+
+/// 並べ替え時は最新の本文・相手・履歴を維持する。同じお題を複数回使う場合も使用IDで区別する。
+func giriReorderedPrompts(_ entries: [GiriPromptSetEntry], eventID: String, notes: [ThoughtNote]) throws -> [ThoughtNote] {
+    let current = giriPromptSet(eventID: eventID, notes: notes)
+    guard current.count == entries.count, Set(entries.map(\.id)).count == entries.count,
+          Set(current.map(\.id)) == Set(entries.map(\.id)) else {
+        throw GiriDataError.invalid("出題リストが変わりました。もう一度開いてください。")
+    }
+    let positions = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
+    return notes.compactMap { note in
+        var updated = note
+        for index in note.uses.indices where note.uses[index].eventID == eventID {
+            let key = GiriPromptSetEntry(noteID: note.id, use: note.uses[index]).id
+            updated.uses[index].order = positions[key]
+        }
+        return note.uses == updated.uses ? nil : updated
     }
 }
 

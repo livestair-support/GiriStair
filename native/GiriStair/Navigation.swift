@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 enum GiriThoughtDestination: Hashable, Identifiable {
     case event(String)
@@ -56,6 +57,7 @@ final class GiriNavigation: ObservableObject {
     @Published var listRequest: GiriListRequest?
     /// 登録タブを続けて2回押した回数（LiveStair の registrationClearRequestToken）。
     @Published var registrationClearToken = 0
+    let filterClear = PassthroughSubject<Int, Never>()
     @Published var detailRequest: GiriDetailRequest?
     @Published var resultRequest: GiriResultRequest?
     /// 保存していない入力がある結果入力・編集画面の記録。別の記録へ切り替えて入力を黙って消さない。
@@ -111,5 +113,26 @@ final class GiriNavigation: ObservableObject {
     private func open(_ destination: GiriThoughtDestination) {
         selectedTab = 3
         thoughtDestination = destination
+    }
+}
+
+/// 操作したタブの条件だけを消す。別のタブへ戻った時に古い要求を再実行しない。
+struct GiriFilterReset: ViewModifier {
+    @EnvironmentObject private var navigation: GiriNavigation
+    let tab: Int
+    let title: String
+    let enabled: Bool
+    let clear: () -> Void
+    @State private var confirm = false
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(navigation.filterClear) { index in
+                if index == tab && enabled { confirm = true }
+            }
+            .alert("検索条件を空にしますか？", isPresented: $confirm) {
+                Button("キャンセル", role: .cancel) {}
+                Button("空にする", action: clear)
+            } message: { Text("\(title)の検索・絞り込み条件を空にします。登録した内容と保存した条件は残ります。") }
     }
 }

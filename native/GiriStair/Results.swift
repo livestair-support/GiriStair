@@ -22,16 +22,27 @@ struct GiriResultsView: View {
     @State private var mode: GiriResultsMode = .summary
     @State private var showsUnentered = false
     @State private var year = "all"
-    @State private var collapsed = false
+    @State private var collapsed = true
+    @State private var search = ""
+    private var conditions: [String] {
+        var values: [String] = []
+        if year != "all" { values.append(year + "年") }
+        if !search.isEmpty { values.append("検索「" + search + "」") }
+        return values
+    }
     /// 結果入力はこのタブで開く（大会の詳細は一覧タブ）。
     @State private var entryRequest: GiriResultRequest?
     /// まとめの数値を押した時に開く大会の一覧。
     @State private var recordsRequest: GiriSummaryRecordsRequest?
     private var accent: Color { GiriEventPresentation.accent(selectedFormat) }
     private var tournaments: [GiriEvent] {
-        store.events.filter {
-            $0.meetingType == .tournament && $0.isActualParticipant && $0.isSelfPlayer && $0.eventFormat == selectedFormat &&
-            (year == "all" || String(Calendar(identifier: .gregorian).component(.year, from: GiriEventPresentation.date($0) ?? $0.createdAt)) == year)
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.events.filter { event in
+            guard event.meetingType == .tournament, event.isActualParticipant, event.isSelfPlayer,
+                  event.eventFormat == selectedFormat else { return false }
+            if year != "all", String(Calendar(identifier: .gregorian).component(.year, from: GiriEventPresentation.date(event) ?? event.createdAt)) != year { return false }
+            let fields = [event.title, event.organizer, event.venue, event.memo] + event.coOrganizers
+            return query.isEmpty || fields.contains { $0.localizedStandardContains(query) }
         }
     }
     private var years: [String] {
@@ -80,6 +91,9 @@ struct GiriResultsView: View {
             }
             consumeResultRequest()
         }
+        .modifier(GiriFilterReset(tab: 2, title: "戦績", enabled: !conditions.isEmpty) {
+            search = ""; year = "all"
+        })
         .onChange(of: navigation.resultRequest) { _, _ in consumeResultRequest() }
         .onChange(of: store.preferences.visibleFormatOrder) { previous, next in
             if selectedFormat == previous.first || !next.contains(selectedFormat) { selectedFormat = next.first ?? .live }
@@ -309,26 +323,18 @@ struct GiriResultsView: View {
     }
 
     private var filterHeader: some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 10) {
-                Image(systemName: "slider.horizontal.3").font(.system(size: appFontSize(16), weight: .semibold)).foregroundStyle(accent).frame(width: 22)
-                Text("表示・絞り込み").font(.system(size: appFontSize(18), weight: .bold, design: .rounded))
-                Spacer()
-                Text("\(headerCount)件").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                AppHeaderCollapseButton(isCollapsed: $collapsed, tintColor: accent)
-            }
+        VStack(spacing: 8) {
             GiriFormatPicker(selection: $selectedFormat, formats: store.preferences.visibleFormatOrder)
             Picker("表示", selection: $mode) {
                 ForEach(GiriResultsMode.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).tint(accent)
-            if !collapsed {
+            GiriFilterCard(accent: accent, count: headerCount, collapsed: $collapsed, conditions: conditions) {
+                AppSearchField(text: $search, placeholder: "大会名・主催者・会場・メモ").padding(.bottom, 2)
                 Divider().overlay(appSeparatorColor)
                 GiriListFilterMenu(title: "年", selection: $year,
                     options: [("all", "全期間")] + years.map { ($0, $0 + "年") })
             }
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
-        .appTintedCard(accentColor: accent, cornerRadius: 20, railVerticalInset: 14, lightTintOpacity: 0.065)
         .padding(.horizontal, 18).padding(.bottom, 12)
     }
     private func statistics(_ summary: GiriTournamentSummary) -> some View {
