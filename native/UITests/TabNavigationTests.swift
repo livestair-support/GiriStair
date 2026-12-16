@@ -8,7 +8,7 @@ final class TabNavigationTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testAddSecondPromptFromSiteHistoryAndOpenFirst() {
+    func testAddSecondPromptFromSiteHistoryAndOpenFirst() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--uitest-tab-navigation", "--uitest-minimal-navigation", "--uitest-site-prompts"]
         app.launch()
@@ -36,7 +36,60 @@ final class TabNavigationTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 6))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'round.prompt.'")).count, 2)
         first.tap()
-        XCTAssertTrue(app.buttons["お題を上に固定"].waitForExistence(timeout: 6))
+        let pin = app.buttons["お題を上に固定"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 6))
+        let copy = app.buttons["お題をコピー"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        copy.tap()
+        pin.tap()
+        XCTAssertTrue(app.buttons["お題の固定を外す"].waitForExistence(timeout: 6))
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        copy.tap()
+
+        let order = app.buttons["answers.order.own"]
+        let addedFirst = app.buttons["answer.submit.older"]
+        let addedLast = app.buttons["answer.submit.newer"]
+        XCTAssertTrue(order.waitForExistence(timeout: 6))
+        order.tap()
+        app.buttons["新しい順"].tap()
+        XCTAssertTrue(addedFirst.waitForExistence(timeout: 6))
+        XCTAssertTrue(addedLast.waitForExistence(timeout: 6))
+        XCTAssertLessThan(addedLast.frame.minY, addedFirst.frame.minY)
+        order.tap()
+        app.buttons["追加順"].tap()
+        XCTAssertLessThan(addedFirst.frame.minY, addedLast.frame.minY)
+
+        try editAnswer(in: app, row: app.staticTexts["answer.text.newer"], fieldID: "answer.input.own", text: "後に追加した回答")
+        app.buttons["キャンセル"].tap()
+        XCTAssertTrue(app.buttons["投稿"].waitForExistence(timeout: 6))
+
+        app.segmentedControls.buttons["他人の回答"].tap()
+        let last = app.staticTexts["回答者24"]
+        for _ in 0..<6 {
+            if last.exists && last.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        let other = app.descendants(matching: .any).matching(identifier: "answer.input.others").firstMatch
+        XCTAssertFalse(other.exists && other.isHittable)
+        try editAnswer(in: app, row: last, fieldID: "answer.input.others", text: "回答24")
+        app.buttons["更新"].tap()
+        XCTAssertTrue(app.buttons["投稿"].waitForExistence(timeout: 6))
+    }
+
+    private func editAnswer(in app: XCUIApplication, row: XCUIElement, fieldID: String, text: String) throws {
+        row.press(forDuration: 1)
+        // ナビゲーションバーにも同名のボタンがあるので、長押し中に押せる項目を選ぶ。
+        let edit = try XCTUnwrap(app.buttons.matching(identifier: "編集").allElementsBoundByIndex.first { $0.isHittable })
+        edit.tap()
+        let field = app.descendants(matching: .any).matching(identifier: fieldID).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        XCTAssertTrue(field.isHittable)
+        XCTAssertEqual(field.value as? String, text)
+        // タップや手動スクロールで移動漏れを補わない。
+        field.typeText("X")
+        XCTAssertTrue((field.value as? String)?.contains("X") == true)
+        XCTAssertTrue(app.buttons["更新"].isHittable)
     }
 
     func testSettingsShowsBothSupportLinks() {

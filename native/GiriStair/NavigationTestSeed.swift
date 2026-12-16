@@ -84,6 +84,12 @@ enum GiriNavigationTestSeed {
                 first.eventId = meeting.id
                 first.roundId = round.id
                 first.participates = false
+                first.answerRecords = [AnswerRecord(id: "older", text: "先に追加した回答"),
+                                       AnswerRecord(id: "newer", text: "後に追加した回答")]
+                // 入力欄が画面外になるまで下げて、末尾の回答から編集を始める。
+                for i in 1...24 {
+                    first.answerRecords.append(AnswerRecord(id: "other-\(i)", text: "回答\(i)", answerer: "回答者\(i)"))
+                }
                 try store.saveNote(first)
             }
             }

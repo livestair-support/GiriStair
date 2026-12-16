@@ -635,6 +635,7 @@ struct GiriThinkingView: View {
     }
 
     @ViewBuilder private func noteMenu(_ note: ThoughtNote) -> some View {
+        GiriPromptCopyButton(note: note)
         Button("編集", systemImage: "pencil") { editing = note }
         if note.kind == .prompts {
             Button(note.isStarred ? "優先を外す" : "優先にする", systemImage: note.isStarred ? "star.slash" : "star") {
@@ -1087,6 +1088,7 @@ struct GiriRoundWorkspaceSections: View {
                     }
                     .accessibilityIdentifier("round.prompt.\(note.id)")
                     .contextMenu {
+                        GiriPromptCopyButton(note: note)
                         Button("編集", systemImage: "pencil") { editing = note }
                         Button("削除", systemImage: "trash", role: .destructive) { deleteCandidate = note }
                     }
@@ -1156,7 +1158,7 @@ private struct GiriThoughtNotePage: View {
     private var event: GiriEvent? { store.events.first { $0.id == note?.eventId } }
     var body: some View {
         ScrollViewReader { proxy in
-            pageForm.environment(\.giriRevealPosting, { giriRevealPostingForm(proxy) })
+            pageForm.environment(\.giriRevealPosting, { proxy.scrollTo(giriPostingFormID, anchor: .bottom) })
         }
         .navigationTitle(note?.kind == .prompts ? "お題" : note?.kind == .free ? "メモ" : "お題/回答")
     }
@@ -1370,13 +1372,14 @@ private struct GiriThoughtNoteRows: View {
     @State private var newOtherAnswerer = ""
     @State private var newOtherAnswer = ""
     @FocusState private var addingAnswer: Bool
-    /// 0.15：回答案の並び（追加順・印の順）。端末に残す。
+    @State private var pendingEditFocus: GiriAnswerMode?
+    /// 自分の回答案と他人の回答の並びを別々に端末に残す。
     @AppStorage("giriAnswerOrder") private var answerOrder = GiriAnswerOrder.added.rawValue
+    @AppStorage("giriOtherAnswerOrder") private var otherAnswerOrder = GiriAnswerOrder.added.rawValue
     @Environment(\.giriRevealPosting) private var revealPosting
     @State private var editingAnswerID: String?
     @State private var editingAnswerText = ""
     private var isLong: Bool { note.effectiveFormat(event: event) == .onlineLong }
-    private var order: GiriAnswerOrder { GiriAnswerOrder(rawValue: answerOrder) ?? .added }
     var body: some View {
         if part != .answers { promptRows }
         // 0.37：自分のお題（prompts）も、想定回答と他の人の回答を入れられる。
@@ -1396,11 +1399,10 @@ private struct GiriThoughtNoteRows: View {
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
+                postingForm(for: modeBinding.wrappedValue)
                 if modeBinding.wrappedValue == .own {
-                    postingForm
                     ownList(own)
                 } else {
-                    othersPostingForm
                     othersList(others)
                 }
                 if !note.memo.isEmpty {
@@ -1446,38 +1448,48 @@ private struct GiriThoughtNoteRows: View {
 
     private var modeBinding: Binding<GiriAnswerMode> { mode ?? .constant(.own) }
 
-    /// 自分の回答の一覧（並びの切り替え・印・出す回答）。
-    @ViewBuilder private func ownList(_ own: [AnswerRecord]) -> some View {
-        if !own.isEmpty {
-            HStack(spacing: 8) {
-                Text(note.kind == .prompts ? "想定回答" : isLong ? "回答案（出す回答に印）" : "自分の回答").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                if own.count > 1 {
-                    // 並びはアイコンのプルダウンで選ぶ。
-                    Menu {
-                        Picker("並び", selection: $answerOrder) {
-                            ForEach(GiriAnswerOrder.allCases) { Text($0.title).tag($0.rawValue) }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(accentActionColor)
-                            .frame(width: 32, height: 28)
-                            .contentShape(Rectangle())
+    private func answerListHeader(_ title: String, count: Int, selection: Binding<String>, own: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            if count > 1 {
+                let orders: [GiriAnswerOrder] = own ? GiriAnswerOrder.allCases : [.added, .newest]
+                Menu {
+                    Picker("並び", selection: selection) {
+                        ForEach(orders) { Text($0.title).tag($0.rawValue) }
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("回答の並び（\(order.title)）")
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accentActionColor)
+                        .frame(width: 32, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("回答の並び（\((GiriAnswerOrder(rawValue: selection.wrappedValue) ?? .added).title)）")
+                .accessibilityIdentifier(own ? "answers.order.own" : "answers.order.others")
             }
         }
-        ForEach(giriSortedAnswers(own, order: order)) { record in ownRow(record) }
+    }
+
+    @ViewBuilder private func ownList(_ own: [AnswerRecord]) -> some View {
+        if !own.isEmpty {
+            let title = note.kind == .prompts ? "想定回答" : isLong ? "回答案（出す回答に印）" : "自分の回答"
+            answerListHeader(title, count: own.count, selection: $answerOrder, own: true)
+        }
+        ForEach(giriSortedAnswers(own, order: GiriAnswerOrder(rawValue: answerOrder) ?? .added)) { record in
+            ownRow(record)
+        }
     }
 
     @ViewBuilder private func othersList(_ others: [AnswerRecord]) -> some View {
         if !others.isEmpty {
-            Text("他人の回答（ツボ）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            answerListHeader("他人の回答（ツボ）", count: others.count, selection: $otherAnswerOrder, own: false)
         }
-        ForEach(others) { record in otherRow(record) }
+        ForEach(giriSortedAnswers(others, order: GiriAnswerOrder(rawValue: otherAnswerOrder) ?? .added)) { record in
+            otherRow(record)
+        }
     }
 
     /// このお題に参加したか。参加していないお題（参加していないブロックのお題を考えるなど）は一覧で下に分ける。
@@ -1496,23 +1508,41 @@ private struct GiriThoughtNoteRows: View {
         .tint(AppSectionAccent.memo)
     }
 
-    /// 他人の回答の投稿：回答者と回答を入れて「投稿」。
-    private var othersPostingForm: some View {
+    /// 画面外の入力欄は、スクロールして行が表示されてから本文にフォーカスする。
+    private func postingForm(for mode: GiriAnswerMode) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(editingOtherID == nil ? "他人の回答を投稿" : "他人の回答を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            GiriPlayerSuggestionField(title: "回答者", text: $newOtherAnswerer)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            TextField("回答を入力してください", text: $newOtherAnswer, axis: .vertical)
-                .lineLimit(2...6)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            postingButtons(editing: editingOtherID != nil, disabled: newOtherAnswerer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                           || newOtherAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           post: postOtherAnswer)
+            if mode == .own { ownPostingFields } else { othersPostingFields }
         }
         .padding(.vertical, 4)
-        .sheet(isPresented: editingAnswerShown) { answerEditSheet }
+        .id(giriPostingFormID)
+        .onChange(of: pendingEditFocus, initial: true) { _, requested in
+            guard requested == mode else { return }
+            pendingEditFocus = nil
+            addingAnswer = true
+        }
+        .task(id: addingAnswer) {
+            // キーボードが開いた後も「投稿」または「更新」まで見せる。
+            guard addingAnswer else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) { revealPosting?() }
+        }
+    }
+
+    /// 他人の回答の投稿：回答者と回答を入れて「投稿」。
+    @ViewBuilder private var othersPostingFields: some View {
+        Text(editingOtherID == nil ? "他人の回答を投稿" : "他人の回答を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        GiriPlayerSuggestionField(title: "回答者", text: $newOtherAnswerer)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        TextField("回答を入力してください", text: $newOtherAnswer, axis: .vertical)
+            .lineLimit(2...6)
+            .focused($addingAnswer)
+            .accessibilityIdentifier("answer.input.others")
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        postingButtons(editing: editingOtherID != nil, disabled: newOtherAnswerer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                       || newOtherAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       post: postOtherAnswer)
     }
 
     private func postOtherAnswer() {
@@ -1542,6 +1572,7 @@ private struct GiriThoughtNoteRows: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(record.isSubmitted ? "提出した回答の印を外す" : "提出した回答にする")
+                .accessibilityIdentifier("answer.submit." + record.id)
                 if !record.mark.isEmpty {
                     Text(record.mark).font(.subheadline.weight(.bold)).foregroundStyle(AppSectionAccent.ticket)
                 }
@@ -1550,6 +1581,7 @@ private struct GiriThoughtNoteRows: View {
                     else { Text(giriCharacterWrapped(record.text)) }
                 }
                 .font(.subheadline)
+                .accessibilityIdentifier("answer.text." + record.id)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if record.isSubmitted {
                     Text(isLong ? "採用" : "出した").font(.caption.weight(.semibold)).foregroundStyle(accentActionColor)
@@ -1596,18 +1628,21 @@ private struct GiriThoughtNoteRows: View {
         editingAnswerText = record.text
         editingAnswerID = record.id
         guard part != .overview else { return }
+        let target: GiriAnswerMode = record.isOwn ? .own : .others
+        mode?.wrappedValue = target
         if record.isOwn {
-            if let mode { mode.wrappedValue = .own }
             newAnswer = record.text
-            addingAnswer = true
         } else {
-            if let mode { mode.wrappedValue = .others }
             newOtherAnswerer = record.answerer
             newOtherAnswer = record.text
         }
+        // 同じ欄にフォーカスが残っている時も、編集を押すたびに戻す。
+        pendingEditFocus = target
+        revealPosting?()
     }
 
     private func cancelEditing() {
+        pendingEditFocus = nil
         editingAnswerID = nil
         newAnswer = ""
         newOtherAnswer = ""
@@ -1653,23 +1688,15 @@ private struct GiriThoughtNoteRows: View {
     }
 
     /// 長考の投稿フォーム：回答案を1つずつ書いて「投稿」で足す（改行は回答の中の改行）。
-    private var postingForm: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(editingOwnID == nil ? "回答案を投稿" : "回答案を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            TextField("回答案を入力してください", text: $newAnswer, axis: .vertical)
-                .lineLimit(2...6)
-                .focused($addingAnswer)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            postingButtons(editing: editingOwnID != nil, disabled: newAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, post: postAnswer)
-        }
-        .padding(.vertical, 4)
-        // 0.21：入力を始めたら、見出し（回答案を投稿）と「投稿」が両方見える位置までずらす。
-        .id(giriPostingFormID)
-        .onChange(of: addingAnswer) { _, focused in
-            if focused { revealPosting?() }
-        }
-        .sheet(isPresented: editingAnswerShown) { answerEditSheet }
+    @ViewBuilder private var ownPostingFields: some View {
+        Text(editingOwnID == nil ? "回答案を投稿" : "回答案を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        TextField("回答案を入力してください", text: $newAnswer, axis: .vertical)
+            .lineLimit(2...6)
+            .focused($addingAnswer)
+            .accessibilityIdentifier("answer.input.own")
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        postingButtons(editing: editingOwnID != nil, disabled: newAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, post: postAnswer)
     }
 
     private func postAnswer() {
@@ -3067,7 +3094,7 @@ struct GiriAnswerModePage: View {
     private var event: GiriEvent? { store.events.first { $0.id == note?.eventId } }
     var body: some View {
         ScrollViewReader { proxy in
-            pageForm.environment(\.giriRevealPosting, { giriRevealPostingForm(proxy) })
+            pageForm.environment(\.giriRevealPosting, { proxy.scrollTo(giriPostingFormID, anchor: .bottom) })
         }
     }
 
@@ -3175,6 +3202,42 @@ struct GiriBulkPromptEditor: View {
 /// 0.17：お題の画面の欄（一覧の中のお題・お題の欄・回答の欄）。
 enum GiriNoteRowsPart { case overview, prompt, answers }
 
+/// 一覧の長押しメニューと、通常・固定中のお題の見出しで同じ内容をコピーする。
+private struct GiriPromptCopyButton: View {
+    let note: ThoughtNote
+    var iconHeight: CGFloat? = nil
+    @State private var copied = false
+
+    var body: some View {
+        if let text = note.promptCopyText {
+            copyButton("お題をコピー") { UIPasteboard.general.string = text }
+        } else if note.kind != .free, let image = thoughtUIImage(note) {
+            copyButton("お題の画像をコピー") { UIPasteboard.general.image = image }
+        }
+    }
+
+    private func copyButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            copied = true
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } label: {
+            let label = Label(copied ? "コピーしました" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
+            if let iconHeight {
+                label.labelStyle(.iconOnly).font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
+                    .frame(width: 36, height: iconHeight).contentShape(Rectangle())
+            } else {
+                label
+            }
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
 /// 0.17：お題の欄（お題・画像・作題者・このお題に参加）と、回答の欄（自分の回答／他人の回答のタブ）。
 struct GiriNoteSections: View {
     let note: ThoughtNote
@@ -3188,6 +3251,7 @@ struct GiriNoteSections: View {
                 HStack {
                     AppCardSectionTitle(title: "お題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo)
                     Spacer(minLength: 8)
+                    GiriPromptCopyButton(note: note, iconHeight: 32).buttonStyle(.borderless)
                     Button { withAnimation { pinned = true } } label: {
                         Image(systemName: "pin").font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
                             .frame(width: 36, height: 32).contentShape(Rectangle())
@@ -3229,6 +3293,7 @@ struct GiriPinnedPrompt: View {
             HStack(spacing: 8) {
                 AppCardSectionTitle(title: "お題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo)
                 Spacer(minLength: 8)
+                GiriPromptCopyButton(note: note, iconHeight: 28).buttonStyle(.plain)
                 Button(action: onUnpin) {
                     Image(systemName: "pin.fill").font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
                         .frame(width: 36, height: 28).contentShape(Rectangle())
@@ -3270,14 +3335,5 @@ extension EnvironmentValues {
     var giriRevealPosting: (() -> Void)? {
         get { self[GiriRevealPostingKey.self] }
         set { self[GiriRevealPostingKey.self] = newValue }
-    }
-}
-
-/// キーボードが出てから、入力欄の行の下端（「投稿」）を見える位置へずらす。
-@MainActor
-func giriRevealPostingForm(_ proxy: ScrollViewProxy) {
-    Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(350))
-        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(giriPostingFormID, anchor: .bottom) }
     }
 }

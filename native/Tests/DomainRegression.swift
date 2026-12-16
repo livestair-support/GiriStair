@@ -151,6 +151,33 @@ struct DomainRegression {
             try check(result.years == ["2025", "2026"] && result.venues == ["会場A", "会場B"] &&
                       result.hosts == ["主催", "共催", "共同主催"], "each menu allows alternatives that meet the other conditions")
         }
+        do {
+            var note = ThoughtNote(title: "以前のお題", kind: .answers)
+            try check(note.promptCopyText == "以前のお題", "legacy title-only prompts remain copyable")
+            note.prompt = "こんな〇〇は嫌だ\n" + String(repeating: "長いお題", count: 50)
+            note.promptAuthor = "作題者"
+            note.memo = "自分用のメモ"
+            note.answerRecords = [AnswerRecord(text: "案", isSubmitted: true, points: 2),
+                                  AnswerRecord(text: "ツボ1", answerer: "甲"), AnswerRecord(text: "案"),
+                                  AnswerRecord(text: "ツボ2", answerer: "乙")]
+            note.usesAnswerRecords = true
+            try check(note.promptCopyText == note.prompt && note.promptCopyText != giriCharacterWrapped(note.prompt),
+                      "copy the complete original prompt with blanks and line breaks, without author, memo or wrapping marks")
+            let reordered = giriSortedAnswers(note.ownAnswerRecords, order: .newest)
+            try check(reordered.map(\.id) == [note.answerRecords[2].id, note.answerRecords[0].id] &&
+                      reordered.last?.points == 2 && reordered.last?.isSubmitted == true &&
+                      giriSortedAnswers(note.otherAnswerRecords, order: .newest).map(\.text) == ["ツボ2", "ツボ1"],
+                      "identical answers retain their individual scores and submissions, other answers sort separately")
+            note.prompt = ""
+            note.title = "案"
+            try check(note.promptCopyText == nil, "never copy an answer in place of an absent prompt")
+            note.kind = .prompts
+            note.title = "画像のお題"
+            note.imageDataBase64 = "aW1hZ2U="
+            try check(note.promptCopyText == nil, "image-only prompt does not copy its placeholder")
+            note.prompt = "画像の説明"
+            try check(note.promptCopyText == "画像の説明", "copy the prompt text when a picture also exists")
+        }
         // UI dates keep LiveStair's Gregorian Japanese roles and local day.
         do {
         // Build local fixtures in the same calendar/timezone as the UI. On
@@ -1750,7 +1777,13 @@ struct DomainRegression {
             let second = note.answerRecords[1].id
             note = giriNoteEditingAnswer(note, id: second, mark: "◎")
             try check(giriSortedAnswers(note.answerRecords, order: .mark).map(\.text) == ["二つ目", "三つ目", "一つ目の案\n二行目"], "marks sort ◎, points, then 〇")
+            let original = note.answerRecords
+            try check(giriSortedAnswers(original, order: .newest) == Array(original.reversed()) &&
+                      giriSortedAnswers(original, order: .added) == original, "newest reverses only the displayed answer order")
             note = giriNoteEditingAnswer(note, id: second, text: "直した案")
+            let newest = giriSortedAnswers(note.ownAnswerRecords, order: .newest)
+            try check(newest.map(\.text) == ["三つ目", "直した案", "一つ目の案\n二行目"] &&
+                      newest[1].id == second && newest[1].mark == "◎", "editing an older answer keeps its place, ID and mark")
             note = giriNoteEditingAnswer(note, id: note.answerRecords[0].id, delete: true)
             try check(note.answerRecords.map(\.text) == ["直した案", "三つ目"], "answers can be edited and deleted on the page")
 

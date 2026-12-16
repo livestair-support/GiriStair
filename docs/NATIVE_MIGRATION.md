@@ -48,3 +48,7 @@ LiveStair `074206d2d92cefdf6e1a076900ed7af807ae1eb8`（2026-10-29の参照時点
 - ContentView.swift の一覧の「表示・絞り込み」、条件の要約、rebuildLiveListFacetCache の候補の作り方を参照。年・会場・主催者・段階の候補にはほかの条件を適用し、参加者の候補には選択済みの全員が参加した会を使います。GiriStair の形式の切り替えは開閉できるカードの外に置き、共通の AppHeaderCollapseButton と AppHeaderConditionSummary を使います。
 - ContentView.swift と TabDoubleTapTracker.swift の同じタブの連続タップによる解除を参照。入力・条件のある時だけ確認し、登録・一覧・戦績・お題/回答で対象を分けます。
 - SettingsView.swift のプロフィールとサポートの行を参照。規約と問い合わせはそれぞれのリンク先を保ち、ほかの設定項目と同じ文字色で表示します。
+
+## お題のコピーと回答の並び
+
+LiveStair の `ded7e19290e673722f2b97add21f6761c7eb1865` を参照しました。OCRReviewTheme.swift のコピー後のチェック表示と ContentView.swift の「新しい順」の表記を使い、GiriStair の既存のピンの隣と回答の並びメニューに追加しました。
