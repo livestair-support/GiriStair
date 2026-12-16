@@ -1190,6 +1190,8 @@ struct AppPreferences: Codable, Equatable {
     var hiddenFormats: [EventFormat] = []
     /// 自分の別名義（複数の名前で出ている場合）。参加者・回答者に出てきたら自分として扱う。
     var selfAliases: [String] = []
+    /// 参加予定や参加履歴が載っている公開プロフィール。ページ本文やログイン情報は保存しない。
+    var scheduleURLs: [String] = []
     /// 0.12：自分の別名義をプレイヤー一覧で自分にまとめて表示する（以前の版はそれぞれ表示）。
     var mergesSelfAliases: Bool = false
     /// 0.19：募集期間の通知（LiveStair のチケット通知と同じく、開始前と開始時を分ける）。
@@ -1219,7 +1221,7 @@ struct AppPreferences: Codable, Equatable {
 
 extension AppPreferences {
     private enum CodingKeys: String, CodingKey {
-        case theme, notificationsEnabled, reminderMinutes, reminderHour, reminderMinute, selfName, onboardingCompleted, listCurrentMode, submissionDays, votingDays, submissionStartDayOffset, submissionStartHour, submissionStartMinute, playerIconMode, hasShownInitialResultPrompt, formatOrder, hiddenFormats, selfAliases, mergesSelfAliases, entryNotifyBefore, entryLeadMinutes, entryNotifyAtStart, entryEndNotify, dayNotify, beforeNotify, beforeBase, beforeMinutes, deadlineBeforeNotify, deadlineLeadMinutes, deadlineAtNotify
+        case theme, notificationsEnabled, reminderMinutes, reminderHour, reminderMinute, selfName, onboardingCompleted, listCurrentMode, submissionDays, votingDays, submissionStartDayOffset, submissionStartHour, submissionStartMinute, playerIconMode, hasShownInitialResultPrompt, formatOrder, hiddenFormats, selfAliases, scheduleURLs, mergesSelfAliases, entryNotifyBefore, entryLeadMinutes, entryNotifyAtStart, entryEndNotify, dayNotify, beforeNotify, beforeBase, beforeMinutes, deadlineBeforeNotify, deadlineLeadMinutes, deadlineAtNotify
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1256,6 +1258,7 @@ extension AppPreferences {
         formatOrder = try c.decodeIfPresent([EventFormat].self, forKey: .formatOrder) ?? EventFormat.allCases
         hiddenFormats = try c.decodeIfPresent([EventFormat].self, forKey: .hiddenFormats) ?? []
         selfAliases = try c.decodeIfPresent([String].self, forKey: .selfAliases) ?? []
+        scheduleURLs = (try? c.decode([String].self, forKey: .scheduleURLs)) ?? []
         mergesSelfAliases = try c.decodeIfPresent(Bool.self, forKey: .mergesSelfAliases) ?? false
         entryNotifyBefore = try c.decodeIfPresent(Bool.self, forKey: .entryNotifyBefore) ?? true
         entryLeadMinutes = try c.decodeIfPresent(Int.self, forKey: .entryLeadMinutes)
@@ -1307,6 +1310,7 @@ extension AppPreferences {
         try c.encode(formatOrder, forKey: .formatOrder)
         try c.encode(hiddenFormats, forKey: .hiddenFormats)
         try c.encode(selfAliases, forKey: .selfAliases)
+        if !scheduleURLs.isEmpty { try c.encode(scheduleURLs, forKey: .scheduleURLs) }
         try c.encode(mergesSelfAliases, forKey: .mergesSelfAliases)
         try c.encode(entryNotifyBefore, forKey: .entryNotifyBefore)
         try c.encodeIfPresent(entryLeadMinutes, forKey: .entryLeadMinutes)

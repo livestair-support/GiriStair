@@ -441,6 +441,16 @@ struct GiriEventPageReview: View {
                 AppCardSectionTitle(title: "基本情報", systemImage: "slider.horizontal.3", accentColor: AppSectionAccent.live)
                     .listRowSeparator(.hidden)
                 valueRow("会の名前", draft.title)
+                if draft.scheduleStatus != nil {
+                    Picker("自分の参加状況", selection: Binding(get: { draft.scheduleStatus ?? .unknown },
+                                                        set: { draft.scheduleStatus = $0 })) {
+                        ForEach(GiriScheduleStatus.allCases.filter { draft.allowsScheduleReserve || $0 != .reserve }, id: \.self) { status in
+                            Text(status == .unknown ? "登録画面のまま" : status.rawValue).tag(status)
+                        }
+                    }.pickerStyle(.menu).tint(.primary)
+                    Text("予定一覧と名簿から読み取った候補です。自分の名前と参加状況を確認してください。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 // 0.29：ページの書き方から推した会の種類・参加形式。ここで選び直せる。
                 Picker(selection: Binding(get: { draft.meetingKind ?? "casual" }, set: { draft.meetingKind = $0 == "casual" ? nil : $0 })) {
                     ForEach(["casual", "tournament", "project", "kumite", "show"], id: \.self) { Text(giriMeetingKindTitle($0)).tag($0) }

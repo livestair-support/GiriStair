@@ -36,6 +36,7 @@ struct GiriEventEditor: View {
     @State private var eventPageDraft: GiriEventPageDraft?
     /// 0.36：イベントページのURLから読み取る（生大喜利・スプシ系）。
     @State private var showsURLReader = false
+    @State private var scheduleSource: GiriScheduleSource?
     /// 応募の日程は、入れる時だけ欄を出す。
     @State private var showsEntry = false
     /// 参加者を外す時に、リザーバー1を繰り上げるかを聞く。
@@ -613,6 +614,22 @@ struct GiriEventEditor: View {
                     GiriEventPageURLReader(initialText: draft.siteUrl, makeDraft: makeEventPageDraft, onApply: applyEventPage)
                 }
             }
+            if event == nil && !store.preferences.scheduleURLs.isEmpty {
+                Menu {
+                    ForEach(store.preferences.scheduleURLs.compactMap(giriScheduleURL), id: \.absoluteString) { url in
+                        Button(url.absoluteString) { scheduleSource = GiriScheduleSource(url: url) }
+                    }
+                } label: {
+                    Label("参加予定・履歴から読み取り", systemImage: "calendar.badge.plus")
+                }
+                .accessibilityIdentifier("schedule.import")
+                .tint(accentActionColor)
+                .sheet(item: $scheduleSource) { source in
+                    NavigationStack {
+                        GiriScheduleImport(source: source, isLive: isLive, makeDraft: makeEventPageDraft, onApply: applyEventPage)
+                    }
+                }
+            }
             if isLive { eventPhotoReadRow }
         }.appEventEditorCardStyle(accentColor: AppSectionAccent.scan)
     }
@@ -784,6 +801,26 @@ struct GiriEventEditor: View {
         }
         // 0.36：キャンセル待ち・補欠はリザーバーに入れる（生大喜利）。
         if isLive { addReserves(giriSelectedReserveNames(page.participants)) }
+        if let status = page.scheduleStatus, status != .unknown {
+            switch status {
+            case .attending:
+                draft.reserves.removeAll { store.preferences.isSelf($0) }
+                participationChoice.wrappedValue = "join"
+            case .interested, .absent:
+                participants.removeAll { store.preferences.isSelf($0) }
+                draft.reserves.removeAll { store.preferences.isSelf($0) }
+                participationChoice.wrappedValue = status == .interested ? "interested" : "canceled"
+            case .reserve:
+                if isLive {
+                    participants.removeAll { store.preferences.isSelf($0) }
+                    if !draft.reserves.contains(where: store.preferences.isSelf) {
+                        addReserves([store.preferences.selfName])
+                    }
+                    participationChoice.wrappedValue = "listed"
+                }
+            case .unknown: break
+            }
+        }
         // 0.36：URLから読んだ時は、ページのURLと、会が終わるまで参加者の増減を確かめる設定を入れる。
         if !page.sourceURL.isEmpty {
             if replace || draft.siteUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft.siteUrl = page.sourceURL }

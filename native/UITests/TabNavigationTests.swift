@@ -49,6 +49,19 @@ final class TabNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 5))
 
         let items = app.descendants(matching: .any)
+        app.buttons["自分の名前・別名義"].tap()
+        let add = app.buttons["schedule.source.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        add.tap()
+        let field = items.matching(identifier: "schedule.source.0").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText("https://sample.example/users/me")
+        app.navigationBars.buttons["保存"].tap()
+        XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 6))
+        app.tabBars.buttons["登録"].tap()
+        XCTAssertTrue(items.matching(identifier: "schedule.import").firstMatch.waitForExistence(timeout: 6))
+        settings.tap()
         let policy = items.matching(identifier: "support.policy").firstMatch
         let contact = items.matching(identifier: "support.contact").firstMatch
         for _ in 0..<5 {
@@ -120,6 +133,13 @@ final class TabNavigationTests: XCTestCase {
         list.tap()
         let formats = app.segmentedControls["format-tabs"].firstMatch
         XCTAssertTrue(formats.waitForExistence(timeout: 5))
+        let expand = app.buttons["条件を広げる"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
+        let collapse = app.buttons["条件を畳む"].firstMatch
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        collapse.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
         // Switching into empty categories removes all event rows. This differs
         // from the populated-format test and matches the user's stored data.
         for _ in 0..<3 {

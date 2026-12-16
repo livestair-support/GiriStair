@@ -139,6 +139,19 @@ func giriRoundOwnAnswerResults(in notes: [ThoughtNote], eventID: String, roundID
         .filter { $0.isOwn && $0.isSubmitted && ($0.placement != nil || $0.points != nil) }
 }
 
+/// 通常サイトは会1件が1回。回の総合順位と回答ごとの結果を混ぜない。
+struct GiriCycleAnswerProgress {
+    let total: Int
+    let recorded: Int
+    var text: String { "回答の結果 \(recorded)/\(total)件" }
+
+    init(eventID: String, notes: [ThoughtNote]) {
+        let submitted = notes.filter { $0.kind == .answers && $0.eventId == eventID }.flatMap(\.submittedAnswers)
+        total = submitted.count
+        recorded = submitted.filter { $0.placement != nil || $0.points != nil }.count
+    }
+}
+
 /// 0.31：結果画面の点の内訳（その点を入れた人数）。
 struct GiriPointCount: Codable, Equatable {
     var points: Int
@@ -1538,6 +1551,9 @@ struct GiriEventPageDraft: Equatable, Identifiable {
     var sourceURL = ""
     /// 0.36：会が終わるまで、会を開いた時にページの参加者の増減を確かめる（URLから読んだ時だけ）。
     var watchesParticipants = true
+    /// 一覧から開いた時だけ、本人の参加状況を確認する。自動保存はしない。
+    var scheduleStatus: GiriScheduleStatus? = nil
+    var allowsScheduleReserve = true
 
     var hasBasicInfo: Bool {
         !title.isEmpty || date != nil || opens != nil || start != nil || end != nil || !venue.isEmpty || !organizer.isEmpty || fee != nil || !coOrganizers.isEmpty
@@ -4351,4 +4367,19 @@ func giriEventPageNeedsTools(_ lines: [String]) -> Bool? {
     if text.range(of: #"(ペン|マーカー|スケッチブック|スケブ|フリップ|ボード|筆記用具|道具|紙)[^\n]{0,20}(持参|お持ち|持ってき|ご用意|必要|必須|持ち込)"#, options: .regularExpression) != nil { return true }
     if text.range(of: #"(持ち物|持参物)\s*[:：]\s*\S+"#, options: .regularExpression) != nil { return true }
     return nil
+}
+
+/// LiveStair の TabDoubleTapTracker と同じく、同じタブの2回だけに反応する。
+struct GiriTabTaps {
+    private var last: (index: Int, time: TimeInterval)?
+
+    mutating func record(_ index: Int, at time: TimeInterval) -> Bool {
+        guard (0...3).contains(index), time.isFinite else { last = nil; return false }
+        if let previous = last, previous.index == index, time >= previous.time, time - previous.time <= 0.55 {
+            last = nil
+            return true
+        }
+        last = (index, time)
+        return false
+    }
 }

@@ -30,6 +30,94 @@ struct DomainRegression {
             try check(giriAnswerPrompts(in: notes, eventID: "event", roundID: "legacy") == [legacy] &&
                       giriAnswerPrompts(in: notes, eventID: "other", roundID: "round").isEmpty, "keep legacy and unrelated rounds distinct")
         }
+        do {
+            var taps = GiriTabTaps()
+            try check(!taps.record(1, at: 1) && !taps.record(2, at: 1.1) && taps.record(2, at: 1.2),
+                      "only consecutive taps on the same tab request a reset")
+            try check(!taps.record(2, at: 1.3) && !taps.record(2, at: 3) && !taps.record(4, at: 3.1) && !taps.record(2, at: 3.2),
+                      "a third tap, delay or settings tap does not clear filters")
+            let filter = GiriPromptFilter(usage: ["planned"], tags: ["冬"], hasImage: true)
+            try check(filter.conditionTexts == ["使用予定", "#冬", "画像あり"], "the closed filter shows each active condition")
+            var first = giriNoteAddingUse(ThoughtNote(title: "先", kind: .prompts), eventID: "meeting", order: 3)
+            first.uses[0].intendedBlock = "予選"
+            first.uses[0].intendedPlayers = ["参加者A"]
+            first.uses[0].intentNote = "最初の組"
+            var second = giriNoteAddingUse(ThoughtNote(title: "次", kind: .prompts), eventID: "meeting", order: 5)
+            second = giriNoteAddingUse(second, eventID: "other", order: 9)
+            let notes = [first, second]
+            try check(!giriPromptMatches(first, quick: .unused) && giriPromptSearchMatches(first, query: "参加者A", events: []) &&
+                      giriNextPromptOrder(eventID: "meeting", notes: notes) == 6, "candidate filters and ordering with gaps")
+            let reversed = Array(giriPromptSet(eventID: "meeting", notes: notes).reversed())
+            let changed = try giriReorderedPrompts(reversed, eventID: "meeting", notes: notes)
+            try check(giriPromptSet(eventID: "meeting", notes: changed).map(\.noteID) == [second.id, first.id] &&
+                      changed.first?.uses.first?.intendedPlayers == ["参加者A"] && changed.last?.uses.last?.order == 9,
+                      "reordering keeps assignments and other meetings intact")
+        }
+        do {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("GiriCycleScores-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = GiriStore(directory: directory)
+            var meeting = GiriEvent(title: "回答別の成績")
+            meeting.eventFormat = .onlineLong
+            try store.saveEvent(meeting)
+            var first = ThoughtNote(title: "1", kind: .answers)
+            first.eventId = meeting.id
+            first.answerRecords = [AnswerRecord(text: "提出", isSubmitted: true), AnswerRecord(text: "案"),
+                                   AnswerRecord(text: "他人", isSubmitted: true, points: 99, answerer: "別の人")]
+            var second = ThoughtNote(title: "2", kind: .answers)
+            second.eventId = meeting.id
+            second.answerRecords = [AnswerRecord(text: "回答2", isSubmitted: true)]
+            try store.saveNotes([first, second])
+            let original = store.notes
+            var edited = original
+            edited[0].answerRecords[0].points = 0
+            edited[1].answerRecords[0].placement = 2
+            meeting.cyclePlacement = 10
+            try store.saveCycleResult(event: meeting, answerNotes: edited, originals: original)
+            let reopened = GiriStore(directory: directory)
+            let progress = GiriCycleAnswerProgress(eventID: meeting.id, notes: reopened.notes)
+            try check(progress.recorded == 2 && progress.total == 2 && reopened.events.first?.cyclePlacement == 10,
+                      "save both submitted results together with an independent overall rank")
+            let saved = reopened.savedDocument
+            var rejected = false
+            do { try reopened.saveCycleResult(event: meeting, answerNotes: edited, originals: original) }
+            catch { rejected = true }
+            try check(rejected && saved == reopened.savedDocument, "reject stale changes without overwriting result data")
+        }
+        do {
+            guard let page = giriScheduleURL("sample.example/users/me") else { throw GiriDataError.invalid("schedule source") }
+            try check(page.scheme == "https" && giriScheduleURL("http://sample.example") == nil &&
+                      giriScheduleURL("https://a:b@sample.example") == nil && giriScheduleURL("https://127.0.0.1") == nil,
+                      "only public HTTPS URLs without credentials")
+            let links = [
+                GiriScheduleLink(href: "/events/1/", title: "大喜利", context: "2099年5月10日\n参加予定", heading: "今後の予定"),
+                GiriScheduleLink(href: "/events/1?utm_source=test#summary", title: "次の大喜利", context: "", heading: ""),
+                GiriScheduleLink(href: "/events/2", title: "前の会", context: "2021/04/23\n興味あり", heading: "過去の予定"),
+                GiriScheduleLink(href: "/other/5", title: "別の形式", context: "2020-11-18\nキャンセル待ち", heading: "過去の予定"),
+                GiriScheduleLink(href: "/meetup/3", title: "未定", context: "参加者 10人", heading: ""),
+                GiriScheduleLink(href: "/users/person", title: "大喜利", context: "2021/04/23", heading: ""),
+                GiriScheduleLink(href: "https://another.example/events/1", title: "別サイト", context: "", heading: "")
+            ]
+            let items = giriScheduleItems(links, page: page, now: Date(timeIntervalSince1970: 1_800_000_000))
+            try check(items.count == 4 && items.first(where: { $0.period == .upcoming })?.title == "次の大喜利" &&
+                      items.first(where: { $0.period == .upcoming })?.status == .attending, "group and deduplicate schedule links")
+            try check(items.filter { $0.period == .past }.map(\.status) == [.interested, .reserve] &&
+                      items.first(where: { $0.period == .unknown })?.status == .unknown &&
+                      giriScheduleStatus("参加\n不参加") == .unknown, "past schedule order and ambiguous participation")
+            var profile = AppPreferences()
+            profile.selfName = "本人"
+            profile.selfAliases = ["別名"]
+            profile.scheduleURLs = [page.absoluteString, "https://another.example/me"]
+            var detail = GiriEventPageDraft()
+            detail.participants = [GiriParticipantCandidate(id: 0, source: "別名", name: "別名", registered: nil, truncated: false,
+                                                           suspiciousPrefix: nil, section: .reserve, included: true)]
+            try check(giriScheduleStatus(for: detail, hint: .unknown, isSelf: profile.isSelf) == .reserve &&
+                      giriScheduleStatus(for: detail, hint: .attending, isSelf: profile.isSelf) == .unknown,
+                      "match aliases but never decide conflicting status automatically")
+            let restored = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(profile))
+            let older = try JSONDecoder().decode(AppPreferences.self, from: Data("{}".utf8))
+            try check(restored == profile && older.scheduleURLs.isEmpty, "optional multiple schedule URLs survive backup")
+        }
         // UI dates keep LiveStair's Gregorian Japanese roles and local day.
         do {
         // Build local fixtures in the same calendar/timezone as the UI. On
@@ -3942,7 +4030,7 @@ struct DomainRegression {
                 "GiriXAccount.handle", "GiriXAccount.displayName",
                 "GiriGroup.name", "GiriGroup.furigana", "GiriGroup.url", "GiriGroup.memo",
                 "GiriVenue.name", "GiriVenue.prefecture", "GiriVenue.mapUrl", "GiriVenue.memo", "GiriVenue.mapAddress", "GiriVenue.furigana", "GiriVenue.rooms",
-                "AppPreferences.theme", "AppPreferences.playerIconMode", "AppPreferences.beforeBase",
+                "AppPreferences.theme", "AppPreferences.scheduleURLs", "AppPreferences.playerIconMode", "AppPreferences.beforeBase",
                 "OnlineSite.name", "OnlineSite.url", "OnlineSite.affiliation", "OnlineSite.block", "OnlineSite.memo", "OnlineSite.leagueBaseline", "OnlineSite.division",
                 "SiteCycleSettings.seasonName", "SiteCycleSettings.leagues", "SiteSpecialPeriod.title", "SiteSpecialPeriod.seasonName",
                 "SiteLeagueChange.fromLeague", "SiteLeagueChange.toLeague", "SiteLeagueChange.seasonName",

@@ -208,11 +208,21 @@ struct GiriSelfProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var aliases: [String] = []
+    @State private var scheduleURLs: [String] = []
+    private var cleanURLs: [String] {
+        scheduleURLs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+    private var sources: [URL] { cleanURLs.compactMap(giriScheduleURL) }
+    private var sourceError: String? {
+        if sources.count != cleanURLs.count { return "公開されている予定一覧のURL（https://）を1行に1つ入れてください。" }
+        if Set(sources.map(giriScheduleKey)).count != sources.count { return "同じ予定一覧のURLが複数あります。" }
+        return nil
+    }
     @State private var loaded = false
     @State private var discard = false
     private var cleanAliases: [String] { aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
     private var changed: Bool {
-        loaded && (name.trimmingCharacters(in: .whitespacesAndNewlines) != store.preferences.selfName || cleanAliases != store.preferences.selfAliases)
+        loaded && (name.trimmingCharacters(in: .whitespacesAndNewlines) != store.preferences.selfName || cleanAliases != store.preferences.selfAliases || cleanURLs != store.preferences.scheduleURLs)
     }
     var body: some View {
         Form {
@@ -236,6 +246,28 @@ struct GiriSelfProfileEditor: View {
                 }
                 Button { aliases.append("") } label: { Label("別名義を追加", systemImage: "plus.circle") }.tint(accentActionColor)
             }.appSectionCardStyle(accentColor: AppSectionAccent.artist)
+            Section {
+                AppCardSectionTitle(title: "参加予定・履歴のサイト", systemImage: "calendar.badge.plus", accentColor: AppSectionAccent.scan)
+                    .listRowSeparator(.hidden)
+                Text("ツイプラなどの公開プロフィールや予定一覧のURLを入れると、登録画面から今後・過去の会を読み取れます。ログイン用のURLは入れないでください。")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(scheduleURLs.indices, id: \.self) { index in
+                    HStack {
+                        TextField("https://…", text: Binding(get: {
+                            scheduleURLs.indices.contains(index) ? scheduleURLs[index] : ""
+                        }, set: { if scheduleURLs.indices.contains(index) { scheduleURLs[index] = $0 } }), axis: .vertical)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .lineLimit(1...3).accessibilityIdentifier("schedule.source.\(index)")
+                        Button(role: .destructive) {
+                            if scheduleURLs.indices.contains(index) { scheduleURLs.remove(at: index) }
+                        } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).accessibilityLabel("サイトを外す")
+                    }
+                }
+                if let sourceError { Text(sourceError).font(.footnote).foregroundStyle(.red) }
+                Button("サイトを追加", systemImage: "plus.circle") { scheduleURLs.append("") }
+                    .tint(accentActionColor).accessibilityIdentifier("schedule.source.add")
+            }.appSectionCardStyle(accentColor: AppSectionAccent.scan)
         }
         .appEditorFormStyle().giriNavigationBarStyle().navigationTitle("自分の名前").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(changed)
@@ -243,6 +275,7 @@ struct GiriSelfProfileEditor: View {
             guard !loaded else { return }
             name = store.preferences.selfName
             aliases = store.preferences.selfAliases
+            scheduleURLs = store.preferences.scheduleURLs
             loaded = true
         }
         .toolbar {
@@ -255,12 +288,13 @@ struct GiriSelfProfileEditor: View {
                         var preferences = store.preferences
                         preferences.selfName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         preferences.selfAliases = cleanAliases
+                        preferences.scheduleURLs = sources.map(\.absoluteString)
                         preferences.onboardingCompleted = true
                         try store.savePreferences(preferences)
                         playLiveStairSaveFeedback()
                         dismiss()
                     }
-                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sourceError != nil)
             }
         }
         .giriDiscardChangesAlert(isPresented: $discard) { dismiss() }
