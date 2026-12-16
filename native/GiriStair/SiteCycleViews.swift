@@ -444,13 +444,8 @@ struct GiriSitePeriodActions: View {
                 scheduleRow("投票", start: cycle.round.votingStart, end: cycle.round.votingEnd)
             }
             if let event = cycle.event, cycle.isJoined {
-                Button {
-                    let round = event.effectiveRounds.first { $0.id == cycle.round.id } ?? event.effectiveRounds.first
-                    navigation.openPrompt(eventID: event.id, roundID: round?.id)
-                } label: {
-                    Label("お題/回答を開く", systemImage: "lightbulb").font(.subheadline)
-                }
-                .buttonStyle(.borderless).tint(accentActionColor)
+                let round = event.effectiveRounds.first { $0.id == cycle.round.id } ?? event.effectiveRounds.first
+                GiriRoundPromptActions(event: event, roundID: round?.id).font(.subheadline)
                 if ended {
                     Button { if let onRoute { onRoute(.cycleResult(event.id)) } else { resultEvent = event } } label: {
                         HStack {
@@ -493,6 +488,9 @@ struct GiriSitePeriodActions: View {
         var parts: [String] = []
         if !event.cycleResult.isEmpty { parts.append(event.cycleResult) }
         if let rank = event.cyclePlacement { parts.append("\(rank)位") }
+        let progress = GiriCycleAnswerProgress(eventID: event.id, notes: store.notes)
+        if progress.total > 0 { parts.append(progress.text) }
+        if parts.isEmpty && event.hasCycleResult { return "記録済み" }
         return parts.isEmpty ? "未入力" : parts.joined(separator: "・")
     }
 

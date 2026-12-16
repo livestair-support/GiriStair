@@ -44,7 +44,7 @@
 **推奨**：A・B・D を、同期を使い始める前（Phase S）に入れます。端末をすべて最新の版にそろえて使う限り C は不要です。
 
 **実装（0.40・Phase S）**：B と D を入れ、A は B で代えました。
-- B：文書に、書いた版の段階 `requiredFeatureLevel`（今は 1、`giriSupportedFeatureLevel`）を書きます。読む時は生の JSON から確かめ、この版より新しい段階なら、表示だけにします（`GiriStore.isReadOnly`）。表示だけの間は、次のことをしません。
+- B：文書に、編集に必要な段階 `requiredFeatureLevel`（予定一覧のURLがある時は 2、未設定の時は 1。対応する上限は `giriSupportedFeatureLevel`）を書きます。読む時は生の JSON から確かめ、この版より新しい段階なら、表示だけにします（`GiriStore.isReadOnly`）。表示だけの間は、次のことをしません。
   - 保存
   - 回の作成・整理
   - 同期への送信

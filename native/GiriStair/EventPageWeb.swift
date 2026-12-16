@@ -517,3 +517,159 @@ extension GiriEvent {
     /// 0.36：ページの参加者を確かめる会で、会が終わったあとに参加者を確定してもらうか（自分が行った会だけ）。
     var asksParticipantConfirmation: Bool { isActualParticipant }
 }
+
+// MARK: - 公開プロフィールの参加予定・参加履歴
+
+/// 読み取りは選んだ公開ページだけ。ユーザー名・パスワード入りURLを設定に残さない。
+func giriScheduleURL(_ raw: String) -> URL? {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !text.contains(where: { $0.isWhitespace }), !text.contains("\\"),
+          let url = URL(string: text.contains("://") ? text : "https://" + text),
+          url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+          let host = url.host?.lowercased(), host.contains("."), !host.hasSuffix(".local"),
+          host.contains(where: { $0.isLetter }), url.port == nil || url.port == 443 else { return nil }
+    return url
+}
+
+/// 末尾の /・計測用のパラメータ・ページ内の位置は、同じ会を見つける時だけ外す。
+func giriScheduleKey(_ url: URL) -> String {
+    guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url.absoluteString }
+    parts.scheme = "https"
+    parts.host = parts.host?.lowercased()
+    parts.port = nil
+    if parts.fragment?.hasPrefix("/") != true { parts.fragment = nil }
+    if parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath = String(parts.percentEncodedPath.dropLast()) }
+    let items = (parts.queryItems ?? []).filter {
+        !$0.name.lowercased().hasPrefix("utm_") && !["fbclid", "gclid"].contains($0.name.lowercased())
+    }
+    parts.queryItems = items.isEmpty ? nil : items
+    return parts.string ?? url.absoluteString
+}
+
+enum GiriScheduleStatus: String, CaseIterable {
+    case unknown = "未確認"
+    case attending = "参加"
+    case interested = "興味あり"
+    case reserve = "キャンセル待ち"
+    case absent = "不参加"
+}
+
+enum GiriSchedulePeriod: String, CaseIterable {
+    case upcoming = "今後の予定"
+    case past = "過去の予定"
+    case unknown = "時期不明"
+}
+
+struct GiriScheduleLink: Codable {
+    var href: String
+    var title: String
+    var context: String
+    var heading: String
+}
+
+struct GiriScheduleItem: Identifiable, Equatable {
+    let url: URL
+    var title: String
+    var date: Date?
+    var period: GiriSchedulePeriod
+    var status: GiriScheduleStatus
+    var id: String { giriScheduleKey(url) }
+}
+
+/// 一覧の人数や募集文を自分の状況と取り違えないよう、単独の札だけを候補にする。
+func giriScheduleStatus(_ context: String) -> GiriScheduleStatus {
+    var found = Set<GiriScheduleStatus>()
+    for line in context.components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: "\t"))) {
+        let label = line.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "【】[]")))
+        switch label {
+        case "参加", "参加予定", "参加済", "参加済み", "参加します", "参加表明済み": found.insert(.attending)
+        case "興味あり", "興味有り", "興味があります": found.insert(.interested)
+        case "キャンセル待ち", "補欠", "リザーバー": found.insert(.reserve)
+        case "不参加", "キャンセル", "キャンセル済み": found.insert(.absent)
+        default: break
+        }
+    }
+    return found.count == 1 ? (found.first ?? .unknown) : .unknown
+}
+
+func giriScheduleItems(_ links: [GiriScheduleLink], page: URL, now: Date = Date(),
+                       calendar: Calendar = .current) -> [GiriScheduleItem] {
+    var items: [GiriScheduleItem] = []
+    var seen: [String: Int] = [:]
+    var conflictingStatuses = Set<String>()
+    let today = calendar.startOfDay(for: now)
+    let sourceKey = giriScheduleKey(page)
+    for link in links {
+        let href = link.href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !href.isEmpty, !href.hasPrefix("#"),
+              let absolute = URL(string: href, relativeTo: page)?.absoluteURL,
+              let url = giriScheduleURL(absolute.absoluteString), url.host?.lowercased() == page.host?.lowercased(),
+              giriScheduleKey(url) != sourceKey else { continue }
+        // プロフィールの下に並ぶほかの人へのおすすめは、本人の参加予定に含めない。
+        if !link.heading.contains("開催予定") && giriIsEventPageFooter(link.heading) { continue }
+        let title = giriCollapsedWebText(link.title)
+        let path = url.path.lowercased()
+        guard !title.isEmpty, !["次へ", "前へ", "もっと見る", "過去の予定", "今後の予定", "一覧"].contains(title),
+              path.range(of: #"/(users?|profiles?|login|logout|settings|tags?|search|account)(/|$)"#, options: .regularExpression) == nil else { continue }
+        let eventPath = path.range(of: #"/(events?|meetups?|contests?|tournaments?|schedules?|ogiri|oogiri|entries|competitions?)/[^/]+"#, options: .regularExpression) != nil
+        let context = link.context + "\n" + title
+        let heading = link.heading
+        let past = heading.contains("過去") || heading.contains("参加履歴") || heading.contains("終了した")
+        let future = heading.contains("今後") || heading.contains("これから") || heading.contains("開催予定")
+        let fullDate = giriRegexGroups(#"(20[0-9]{2})\s*[年/.\-]\s*([0-9]{1,2})\s*[月/.\-]\s*([0-9]{1,2})"#,
+                                       in: giriHalfwidthDigits(context)).first
+        var date = giriEventPageDate(context, now: now, calendar: calendar)
+        if let fullDate, let day = date {
+            // Calendar.date は 2 月 30 日を 3 月に丸めるため、誤って別の日を勧めない。
+            if calendar.component(.month, from: day) != Int(fullDate[2]) || calendar.component(.day, from: day) != Int(fullDate[3]) {
+                date = nil
+            }
+        }
+        if fullDate == nil, let day = date {
+            if past && day > today { date = calendar.date(byAdding: .year, value: -1, to: day) }
+            else if future && day < today { date = calendar.date(byAdding: .year, value: 1, to: day) }
+            else if !past && !future { date = nil }
+        }
+        guard eventPath || (date != nil && (past || future || title.contains("大喜利"))) else { continue }
+        let period: GiriSchedulePeriod
+        if let date { period = date < today ? .past : .upcoming }
+        else { period = past ? .past : future ? .upcoming : .unknown }
+        let item = GiriScheduleItem(url: url, title: title, date: date, period: period, status: giriScheduleStatus(link.context))
+        if let index = seen[item.id] {
+            if items[index].title.count < title.count { items[index].title = title }
+            if items[index].date == nil, date != nil { items[index].date = date; items[index].period = period }
+            if item.status != .unknown && !conflictingStatuses.contains(item.id) {
+                if items[index].status == .unknown { items[index].status = item.status }
+                else if items[index].status != item.status {
+                    conflictingStatuses.insert(item.id)
+                    items[index].status = .unknown
+                }
+            }
+        } else {
+            seen[item.id] = items.count
+            items.append(item)
+        }
+    }
+    return items.sorted { a, b in
+        if a.period != b.period { return a.period.rawValue < b.period.rawValue }
+        if let x = a.date, let y = b.date { return a.period == .past ? x > y : x < y }
+        return a.date != nil && b.date == nil
+    }
+}
+
+/// 名簿の本人・別名義が一致する時だけ予定一覧の札を補う。食い違いは確認に回す。
+func giriScheduleStatus(for page: GiriEventPageDraft, hint: GiriScheduleStatus,
+                        isSelf: (String) -> Bool) -> GiriScheduleStatus {
+    let matches = page.participants.filter { isSelf($0.name) }
+    let states = Set(matches.map { candidate -> GiriScheduleStatus in
+        switch candidate.section {
+        case .participants: return .attending
+        case .interested: return .interested
+        case .reserve: return .reserve
+        case .other: return .unknown
+        }
+    })
+    guard !states.isEmpty else { return hint }
+    guard states.count == 1, let state = states.first, hint == .unknown || state == hint else { return .unknown }
+    return state
+}

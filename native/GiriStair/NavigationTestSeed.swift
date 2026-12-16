@@ -65,6 +65,27 @@ enum GiriNavigationTestSeed {
                 regularCycleCount: 8, leagues: ["一部", "二部"])
             try store.saveOnlineSite(site)
             try store.ensureCurrentSiteCycles()
+            if ProcessInfo.processInfo.arguments.contains("--uitest-site-prompts") {
+                var meeting = GiriEvent(title: "お題の確認用")
+                meeting.id = "site-history"
+                meeting.eventFormat = .onlineLong
+                meeting.onlineSiteId = site.id
+                meeting.isParticipating = true
+                var round = EventRound(name: "第10回")
+                round.submissionStart = now.addingTimeInterval(-86400 * 21)
+                round.submissionEnd = now.addingTimeInterval(-86400 * 14)
+                round.votingStart = round.submissionEnd
+                round.votingEnd = now.addingTimeInterval(-86400 * 7)
+                meeting.rounds = [round]
+                try store.saveEvent(meeting)
+                var first = ThoughtNote(title: "最初のお題", kind: .answers)
+                first.id = "first-prompt"
+                first.prompt = first.title
+                first.eventId = meeting.id
+                first.roundId = round.id
+                first.participates = false
+                try store.saveNote(first)
+            }
             }
         } catch {
             preconditionFailure("Could not prepare isolated navigation fixture: \(error)")

@@ -8,6 +8,37 @@ final class TabNavigationTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testAddSecondPromptFromSiteHistoryAndOpenFirst() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-tab-navigation", "--uitest-minimal-navigation", "--uitest-site-prompts"]
+        app.launch()
+        let formats = app.segmentedControls["format-tabs"].firstMatch
+        XCTAssertTrue(formats.waitForExistence(timeout: 15))
+        formats.buttons.matching(NSPredicate(format: "label == '長考' OR label == 'ネット大喜利（長考）'")).firstMatch.tap()
+        let site = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'list.site.'")).firstMatch
+        XCTAssertTrue(site.waitForExistence(timeout: 6))
+        site.tap()
+        let history = app.segmentedControls.buttons["参加履歴"]
+        XCTAssertTrue(history.waitForExistence(timeout: 6))
+        history.tap()
+        let add = app.buttons["thought.add.history.site-history"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        add.tap()
+        let input = app.descendants(matching: .any).matching(identifier: "thought.prompt.input").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("Second")
+        app.navigationBars.buttons["保存"].tap()
+        XCTAssertTrue(app.buttons["thought.open.site-history"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["お題/回答"].isSelected)
+        app.buttons["thought.open.site-history"].tap()
+        let first = app.buttons["round.prompt.first-prompt"]
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'round.prompt.'")).count, 2)
+        first.tap()
+        XCTAssertTrue(app.buttons["お題を上に固定"].waitForExistence(timeout: 6))
+    }
+
     func testSettingsShowsBothSupportLinks() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitest-tab-navigation"]
@@ -18,6 +49,19 @@ final class TabNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 5))
 
         let items = app.descendants(matching: .any)
+        app.buttons["自分の名前・別名義"].tap()
+        let add = app.buttons["schedule.source.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        add.tap()
+        let field = items.matching(identifier: "schedule.source.0").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText("https://sample.example/users/me")
+        app.navigationBars.buttons["保存"].tap()
+        XCTAssertTrue(app.staticTexts["プロフィールと同期"].waitForExistence(timeout: 6))
+        app.tabBars.buttons["登録"].tap()
+        XCTAssertTrue(items.matching(identifier: "schedule.import").firstMatch.waitForExistence(timeout: 6))
+        settings.tap()
         let policy = items.matching(identifier: "support.policy").firstMatch
         let contact = items.matching(identifier: "support.contact").firstMatch
         for _ in 0..<5 {
@@ -89,6 +133,13 @@ final class TabNavigationTests: XCTestCase {
         list.tap()
         let formats = app.segmentedControls["format-tabs"].firstMatch
         XCTAssertTrue(formats.waitForExistence(timeout: 5))
+        let expand = app.buttons["条件を広げる"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
+        let collapse = app.buttons["条件を畳む"].firstMatch
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        collapse.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
         // Switching into empty categories removes all event rows. This differs
         // from the populated-format test and matches the user's stored data.
         for _ in 0..<3 {

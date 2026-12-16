@@ -36,6 +36,10 @@ struct GiriEventEditor: View {
     @State private var eventPageDraft: GiriEventPageDraft?
     /// 0.36：イベントページのURLから読み取る（生大喜利・スプシ系）。
     @State private var showsURLReader = false
+    @State private var scheduleSource: GiriScheduleSource?
+    @State private var importedSchedule = false
+    /// 予定一覧で興味あり・不参加を選んだ時、主催者欄の変更で本人を名簿に追加し直さない。
+    private var skipsScheduleEntry: Bool { importedSchedule && (draft.isInterested || draft.status == .canceled) }
     /// 応募の日程は、入れる時だけ欄を出す。
     @State private var showsEntry = false
     /// 参加者を外す時に、リザーバー1を繰り上げるかを聞く。
@@ -613,6 +617,22 @@ struct GiriEventEditor: View {
                     GiriEventPageURLReader(initialText: draft.siteUrl, makeDraft: makeEventPageDraft, onApply: applyEventPage)
                 }
             }
+            if event == nil && !store.preferences.scheduleURLs.isEmpty {
+                Menu {
+                    ForEach(store.preferences.scheduleURLs.compactMap(giriScheduleURL), id: \.absoluteString) { url in
+                        Button(url.absoluteString) { scheduleSource = GiriScheduleSource(url: url) }
+                    }
+                } label: {
+                    Label("参加予定・履歴から読み取り", systemImage: "calendar.badge.plus")
+                }
+                .accessibilityIdentifier("schedule.import")
+                .tint(accentActionColor)
+                .sheet(item: $scheduleSource) { source in
+                    NavigationStack {
+                        GiriScheduleImport(source: source, isLive: isLive, makeDraft: makeEventPageDraft, onApply: applyEventPage)
+                    }
+                }
+            }
             if isLive { eventPhotoReadRow }
         }.appEventEditorCardStyle(accentColor: AppSectionAccent.scan)
     }
@@ -784,6 +804,28 @@ struct GiriEventEditor: View {
         }
         // 0.36：キャンセル待ち・補欠はリザーバーに入れる（生大喜利）。
         if isLive { addReserves(giriSelectedReserveNames(page.participants)) }
+        importedSchedule = page.scheduleStatus != nil
+        if let status = page.scheduleStatus, status != .unknown {
+            switch status {
+            case .attending:
+                draft.reserves.removeAll { store.preferences.isSelf($0) }
+                participationChoice.wrappedValue = "join"
+            case .interested, .absent:
+                removeAutoAddedSelf()
+                participants.removeAll { store.preferences.isSelf($0) }
+                draft.reserves.removeAll { store.preferences.isSelf($0) }
+                participationChoice.wrappedValue = status == .interested ? "interested" : "canceled"
+            case .reserve:
+                if isLive {
+                    participants.removeAll { store.preferences.isSelf($0) }
+                    if !draft.reserves.contains(where: store.preferences.isSelf) {
+                        addReserves([store.preferences.selfName])
+                    }
+                    participationChoice.wrappedValue = "listed"
+                }
+            case .unknown: break
+            }
+        }
         // 0.36：URLから読んだ時は、ページのURLと、会が終わるまで参加者の増減を確かめる設定を入れる。
         if !page.sourceURL.isEmpty {
             if replace || draft.siteUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft.siteUrl = page.sourceURL }
@@ -1219,7 +1261,7 @@ struct GiriEventEditor: View {
     }
     private func ensureOwnTeam() {
         // プレイヤーとして出ない時（主催・観覧など）は「自分のチーム」を作らない。
-        guard draft.tournamentFormat != .individual, currentSelfRole == .player else { return }
+        guard !skipsScheduleEntry, draft.tournamentFormat != .individual, currentSelfRole == .player else { return }
         if let mine = draft.teams.first(where: { $0.id == draft.myTeamId || $0.isMine }) {
             draft.myTeamId = mine.id
         } else {
@@ -1285,6 +1327,7 @@ struct GiriEventEditor: View {
     }
 
     private func load() {
+        importedSchedule = false
         draft = event ?? GiriEvent()
         if event == nil {
             draft.eventDate = Calendar.current.startOfDay(for: Date())
@@ -1325,6 +1368,7 @@ struct GiriEventEditor: View {
     /// 生大喜利：主催・共催・MC・審査員に自分を入れたら、自動で入れた参加者の自分を外す
     /// （出る時は参加者に自分を入れる）。自分の立場は入力から決める。ほかの形式は従来どおり。
     private func syncSelf() {
+        guard !skipsScheduleEntry else { return }
         guard isLive else { legacySyncSelf(); return }
         let staff = selfIsStaff
         if staff != lastSelfStaff {

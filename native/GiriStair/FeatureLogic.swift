@@ -139,6 +139,19 @@ func giriRoundOwnAnswerResults(in notes: [ThoughtNote], eventID: String, roundID
         .filter { $0.isOwn && $0.isSubmitted && ($0.placement != nil || $0.points != nil) }
 }
 
+/// 通常サイトは会1件が1回。回の総合順位と回答ごとの結果を混ぜない。
+struct GiriCycleAnswerProgress {
+    let total: Int
+    let recorded: Int
+    var text: String { "回答の結果 \(recorded)/\(total)件" }
+
+    init(eventID: String, notes: [ThoughtNote]) {
+        let submitted = notes.filter { $0.kind == .answers && $0.eventId == eventID }.flatMap(\.submittedAnswers)
+        total = submitted.count
+        recorded = submitted.filter { $0.placement != nil || $0.points != nil }.count
+    }
+}
+
 /// 0.31：結果画面の点の内訳（その点を入れた人数）。
 struct GiriPointCount: Codable, Equatable {
     var points: Int
@@ -1538,6 +1551,9 @@ struct GiriEventPageDraft: Equatable, Identifiable {
     var sourceURL = ""
     /// 0.36：会が終わるまで、会を開いた時にページの参加者の増減を確かめる（URLから読んだ時だけ）。
     var watchesParticipants = true
+    /// 一覧から開いた時だけ、本人の参加状況を確認する。自動保存はしない。
+    var scheduleStatus: GiriScheduleStatus? = nil
+    var allowsScheduleReserve = true
 
     var hasBasicInfo: Bool {
         !title.isEmpty || date != nil || opens != nil || start != nil || end != nil || !venue.isEmpty || !organizer.isEmpty || fee != nil || !coOrganizers.isEmpty
@@ -2892,6 +2908,16 @@ func giriDefaultPromptParticipation(event: GiriEvent?) -> Bool {
 /// 一覧の並び：参加したお題を上、参加していないお題を下（それぞれの中は元の順）。
 func giriParticipationOrdered(_ notes: [ThoughtNote]) -> [ThoughtNote] {
     notes.filter(\.isParticipatingPrompt) + notes.filter { !$0.isParticipatingPrompt }
+}
+
+/// 回の一覧・詳細・結果で、同じお題を同じ順で扱う。参加していないお題も開ける。
+func giriAnswerPrompts(in notes: [ThoughtNote], eventID: String, roundID: String? = nil) -> [ThoughtNote] {
+    let matches = notes.filter { note in
+        note.kind == .answers && note.eventId == eventID && (roundID == nil || (note.roundId ?? "legacy") == roundID)
+    }
+    return giriParticipationOrdered(matches.sorted {
+        $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+    })
 }
 
 /// 他人の回答（ツボ）を1つ足す。回答者がなければ足さない。
@@ -4341,4 +4367,62 @@ func giriEventPageNeedsTools(_ lines: [String]) -> Bool? {
     if text.range(of: #"(ペン|マーカー|スケッチブック|スケブ|フリップ|ボード|筆記用具|道具|紙)[^\n]{0,20}(持参|お持ち|持ってき|ご用意|必要|必須|持ち込)"#, options: .regularExpression) != nil { return true }
     if text.range(of: #"(持ち物|持参物)\s*[:：]\s*\S+"#, options: .regularExpression) != nil { return true }
     return nil
+}
+
+/// LiveStair の TabDoubleTapTracker と同じく、同じタブの2回だけに反応する。
+struct GiriTabTaps {
+    private var last: (index: Int, time: TimeInterval)?
+
+    mutating func record(_ index: Int, at time: TimeInterval) -> Bool {
+        guard (0...3).contains(index), time.isFinite else { last = nil; return false }
+        if let previous = last, previous.index == index, time >= previous.time, time - previous.time <= 0.55 {
+            last = nil
+            return true
+        }
+        last = (index, time)
+        return false
+    }
+}
+
+
+/// LiveStair の一覧と同じく、各欄の候補にはその欄以外の条件を適用する。
+/// 参加者は複数を同時に選ぶので、選択中の全員が参加した会から次の人を探す。
+struct GiriEventListMatches {
+    var events: [GiriEvent] = []
+    var years = Set<String>()
+    var venues = Set<String>()
+    var hosts = Set<String>()
+    var players = Set<String>()
+    var stages = Set<String>()
+}
+
+func giriEventListMatches(in events: [GiriEvent], year: String?, venue: String?, hostKeys: Set<String>,
+                          playerKeys: [Set<String>], stage: String?, collectChoices: Bool,
+                          date: (GiriEvent) -> Date?) -> GiriEventListMatches {
+    let calendar = Calendar(identifier: .gregorian)
+    var result = GiriEventListMatches()
+    for event in events {
+        let people = (collectChoices || !playerKeys.isEmpty) ? event.participants + event.teams.flatMap(\.members) : []
+        if !playerKeys.isEmpty {
+            let keys = Set(people.map(playerSearchKey))
+            guard playerKeys.allSatisfy({ !$0.isDisjoint(with: keys) }) else { continue }
+        }
+        let eventYear = (collectChoices || year != nil) ? date(event).map { String(calendar.component(.year, from: $0)) } : nil
+        let hosts = [event.organizer] + event.coOrganizers
+        let stages = (collectChoices || stage != nil) && event.eventFormat.hasOnlineRounds ? event.effectiveRounds.map(\.name) : []
+        let yearMatches = year == nil || year == eventYear
+        let venueMatches = venue == nil || venue == event.venue
+        let hostMatches = hostKeys.isEmpty || hosts.contains { hostKeys.contains(playerSearchKey($0)) }
+        let stageMatches = stage.map { stages.contains($0) } ?? true
+        if yearMatches && venueMatches && hostMatches && stageMatches {
+            result.events.append(event)
+            if collectChoices { result.players.formUnion(people) }
+        }
+        guard collectChoices else { continue }
+        if venueMatches && hostMatches && stageMatches, let eventYear { result.years.insert(eventYear) }
+        if yearMatches && hostMatches && stageMatches && !event.venue.isEmpty { result.venues.insert(event.venue) }
+        if yearMatches && venueMatches && stageMatches { result.hosts.formUnion(hosts.filter { !$0.isEmpty }) }
+        if yearMatches && venueMatches && hostMatches { result.stages.formUnion(stages.filter { !$0.isEmpty }) }
+    }
+    return result
 }

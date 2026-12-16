@@ -2237,6 +2237,8 @@ struct GiriCycleResultEditor: View {
     @State private var tagPartner = ""
     @State private var originalTagPartner = ""
     @State private var keepBlock = false
+    @State private var answerNotes: [ThoughtNote] = []
+    @State private var originalAnswers: [ThoughtNote] = []
 
     private var event: GiriEvent? { store.events.first { $0.id == eventID } }
     private var site: OnlineSite? { store.onlineSites.first { $0.id == event?.onlineSiteId } }
@@ -2252,15 +2254,17 @@ struct GiriCycleResultEditor: View {
         result != originalResult || placement != originalPlacement || affiliation != originalAffiliation ||
             nextAffiliation != originalNextAffiliation || movement != originalMovement ||
             qualification != originalQualification || effectiveDate != originalEffectiveDate || block != originalBlock || keepBlock ||
-            tagPartner != originalTagPartner
+            tagPartner != originalTagPartner || answerNotes != originalAnswers
     }
 
     var body: some View {
         Form {
             resultSection
+            answerSections
             if hasLeagues { leagueSection }
             qualificationSection
-            if let event, !event.hasCycleResult {
+            if let event, !event.hasCycleResult, !changed,
+               GiriCycleAnswerProgress(eventID: eventID, notes: answerNotes).recorded == 0 {
                 Section {
                     Button("この回は結果を記録しない", systemImage: "xmark.circle") {
                         store.run {
@@ -2304,7 +2308,7 @@ struct GiriCycleResultEditor: View {
                     Text(GiriDateText.day(date)).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            GiriIntegerField(title: "順位（任意）", value: $placement, suffix: "位")
+            GiriIntegerField(title: "総合順位（任意）", value: $placement, suffix: "位")
             HStack(spacing: 12) {
                 GiriEditorLabel("ブロック")
                 TextField("任意", text: $block).multilineTextAlignment(.trailing)
@@ -2319,6 +2323,25 @@ struct GiriCycleResultEditor: View {
             }
             TextField("結果・メモ", text: $result, axis: .vertical).lineLimit(3...10)
         }.appSectionCardStyle(accentColor: AppSectionAccent.ticket)
+    }
+
+    @ViewBuilder private var answerSections: some View {
+        if !answerNotes.isEmpty {
+            let progress = GiriCycleAnswerProgress(eventID: eventID, notes: answerNotes)
+            Section {
+                AppCardSectionTitle(title: progress.text, systemImage: "text.bubble", accentColor: AppSectionAccent.memo)
+                    .listRowSeparator(.hidden)
+                Text("提出した回答ごとに順位や得点を入れます。総合順位は変わりません。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+            ForEach($answerNotes) { $note in
+                Section {
+                    Text(note.prompt.isEmpty ? note.title : note.prompt).font(.headline)
+                    if !note.imageDataBase64.isEmpty { GiriThoughtImage(base64: note.imageDataBase64) }
+                    GiriAnswerResultFields(records: $note.answerRecords)
+                }.appSectionCardStyle(accentColor: AppSectionAccent.memo)
+            }
+        }
     }
 
     private var leagueSection: some View {
@@ -2429,6 +2452,8 @@ struct GiriCycleResultEditor: View {
         guard !loaded, let event else { return }
         result = event.cycleResult
         placement = event.cyclePlacement
+        answerNotes = giriAnswerPrompts(in: store.notes, eventID: eventID).filter { !$0.submittedAnswers.isEmpty }
+        originalAnswers = answerNotes
         affiliation = event.affiliation
         nextAffiliation = event.nextAffiliation.isEmpty ? event.affiliation : event.nextAffiliation
         movement = event.leagueMovement
@@ -2478,12 +2503,8 @@ struct GiriCycleResultEditor: View {
             } else { next = nil }
             event.block = block.trimmingCharacters(in: .whitespacesAndNewlines)
             event.tagPartner = tagPartner.trimmingCharacters(in: .whitespacesAndNewlines)
-            try store.saveCycleResult(event: event, nextAffiliation: next)
-            // ブロックが回ごとに変わるサイトは、次の回の初期値も変える。
-            if keepBlock, var updated = store.onlineSiteById(event.onlineSiteId) {
-                updated.block = event.block
-                try store.saveOnlineSite(updated)
-            }
+            try store.saveCycleResult(event: event, nextAffiliation: next, answerNotes: answerNotes,
+                                      originals: originalAnswers, keepBlock: keepBlock)
             playLiveStairSaveFeedback()
             dismiss()
         } catch { store.errorMessage = error.localizedDescription }

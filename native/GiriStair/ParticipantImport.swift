@@ -371,10 +371,12 @@ struct GiriEventPageReview: View {
     @State private var draft: GiriEventPageDraft
     @State private var replaceExisting = false
     @State private var copied = false
+    let onCancel: (() -> Void)?
     let onApply: (GiriEventPageDraft, Bool) -> Void
 
-    init(draft: GiriEventPageDraft, onApply: @escaping (GiriEventPageDraft, Bool) -> Void) {
+    init(draft: GiriEventPageDraft, onCancel: (() -> Void)? = nil, onApply: @escaping (GiriEventPageDraft, Bool) -> Void) {
         _draft = State(initialValue: draft)
+        self.onCancel = onCancel
         self.onApply = onApply
     }
 
@@ -441,6 +443,16 @@ struct GiriEventPageReview: View {
                 AppCardSectionTitle(title: "基本情報", systemImage: "slider.horizontal.3", accentColor: AppSectionAccent.live)
                     .listRowSeparator(.hidden)
                 valueRow("会の名前", draft.title)
+                if draft.scheduleStatus != nil {
+                    Picker("自分の参加状況", selection: Binding(get: { draft.scheduleStatus ?? .unknown },
+                                                        set: { draft.scheduleStatus = $0 })) {
+                        ForEach(GiriScheduleStatus.allCases.filter { draft.allowsScheduleReserve || $0 != .reserve }, id: \.self) { status in
+                            Text(status == .unknown ? "登録画面のまま" : status.rawValue).tag(status)
+                        }
+                    }.pickerStyle(.menu).tint(.primary)
+                    Text("予定一覧と名簿から読み取った候補です。自分の名前と参加状況を確認してください。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 // 0.29：ページの書き方から推した会の種類・参加形式。ここで選び直せる。
                 Picker(selection: Binding(get: { draft.meetingKind ?? "casual" }, set: { draft.meetingKind = $0 == "casual" ? nil : $0 })) {
                     ForEach(["casual", "tournament", "project", "kumite", "show"], id: \.self) { Text(giriMeetingKindTitle($0)).tag($0) }
@@ -546,7 +558,10 @@ struct GiriEventPageReview: View {
         .navigationTitle(draft.sourceURL.isEmpty ? "イベントページOCR" : "イベントページの読み取り")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                if let onCancel { Button("一覧に戻る", action: onCancel) }
+                else { Button("キャンセル") { dismiss() } }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("反映") {
                     onApply(draft, replaceExisting)

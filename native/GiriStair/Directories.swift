@@ -263,7 +263,7 @@ struct GiriSiteDetail: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if !settings.seasonName.isEmpty { Text(settings.seasonName).font(.subheadline.weight(.semibold)) }
                             seasonTotalsRows(site: site, seasonID: settings.seasonID, seasonName: settings.seasonName)
-                            Text("参加履歴の各回の「お題・回答」で、提出した回答の点数を入れると集計されます。")
+                            Text("参加履歴の各回で、提出した回答の得点と投票人数を入れると集計されます。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -523,8 +523,7 @@ struct GiriSiteDetail: View {
 
     /// 1回分の履歴：見出し（お題・回答を開く）→ その回のお題ごとのリンク → 操作。
     private func historyRow(_ event: GiriEvent) -> some View {
-        let prompts = store.notes.filter { $0.eventId == event.id && $0.kind == .answers && !$0.isOthersAnswer }
-            .sorted { $0.createdAt < $1.createdAt }
+        let prompts = giriAnswerPrompts(in: store.notes, eventID: event.id)
         return VStack(alignment: .leading, spacing: 6) {
             Button { openPrompts(event) } label: { historyHeader(event) }
                 .buttonStyle(.plain)
@@ -532,13 +531,13 @@ struct GiriSiteDetail: View {
                 Button { navigation.openThought(noteID: note.id) } label: { historyPromptRow(note) }
                     .buttonStyle(.plain)
             }
+            let progress = GiriCycleAnswerProgress(eventID: event.id, notes: prompts)
+            if progress.total > 0 { Text(progress.text).font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 16) {
-                Button { openPrompts(event) } label: {
-                    Label(prompts.isEmpty ? "お題・回答を入れる" : "お題を追加", systemImage: "text.bubble")
-                }
+                GiriAddPromptButton(event: event, roundID: event.effectiveRounds.first?.id, source: "history")
                 if event.hasEnded() && !event.siteSkipped {
                     Button { route = .cycleResult(event.id) } label: {
-                        Label(event.hasCycleResult ? "結果を直す" : "結果を記録", systemImage: "square.and.pencil")
+                        Label(event.hasCycleResult || progress.recorded > 0 ? "結果を直す" : "結果を記録", systemImage: "square.and.pencil")
                     }
                 }
             }
