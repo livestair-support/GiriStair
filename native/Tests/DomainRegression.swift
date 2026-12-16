@@ -95,6 +95,7 @@ struct DomainRegression {
                 GiriScheduleLink(href: "/events/2", title: "前の会", context: "前の会\t2021/04/23\t興味あり", heading: "過去の予定"),
                 GiriScheduleLink(href: "/other/5", title: "別の形式", context: "2020-11-18\nキャンセル待ち", heading: "過去の予定"),
                 GiriScheduleLink(href: "/meetup/3", title: "未定", context: "参加者 10人", heading: ""),
+                GiriScheduleLink(href: "/events/8", title: "別の会", context: "2027年12月1日", heading: "みんなのイベント"),
                 GiriScheduleLink(href: "/users/person", title: "大喜利", context: "2021/04/23", heading: ""),
                 GiriScheduleLink(href: "https://another.example/events/1", title: "別サイト", context: "", heading: "")
             ]
@@ -122,6 +123,33 @@ struct DomainRegression {
             let restored = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(profile))
             let older = try JSONDecoder().decode(AppPreferences.self, from: Data("{}".utf8))
             try check(restored == profile && older.scheduleURLs.isEmpty, "optional multiple schedule URLs survive backup")
+        }
+        do {
+            var current = GiriEvent(title: "参加者を絞る")
+            current.eventDate = GiriDates.parse("2026-06-10", calendarOnly: true)
+            current.venue = "会場A"
+            current.organizer = "主催"
+            current.coOrganizers = ["共催"]
+            current.participants = ["春", "夏", "秋"]
+            var anotherVenue = current
+            anotherVenue.venue = "会場B"; anotherVenue.participants = ["春", "夏", "別の人"]
+            var lastYear = current
+            lastYear.eventDate = GiriDates.parse("2025-06-10", calendarOnly: true)
+            var otherHost = current
+            otherHost.coOrganizers = ["共同主催"]
+            var missing = current
+            missing.participants = ["春", "冬"]
+            let events = [current, anotherVenue, lastYear, otherHost, missing]
+            func filtered(_ expanded: Bool) -> GiriEventListMatches {
+                giriEventListMatches(in: events, year: "2026", venue: "会場A", hostKeys: [playerSearchKey("共催")],
+                                     playerKeys: [[playerSearchKey("春")], [playerSearchKey("夏"), playerSearchKey("別名")]],
+                                     stage: nil, collectChoices: expanded, date: { $0.eventDate })
+            }
+            let result = filtered(true)
+            try check(result.events == [current] && result.players == ["春", "夏", "秋"] && filtered(false).events == result.events,
+                      "filter by everyone selected and keep the same list after collapse")
+            try check(result.years == ["2025", "2026"] && result.venues == ["会場A", "会場B"] &&
+                      result.hosts == ["主催", "共催", "共同主催"], "each menu allows alternatives that meet the other conditions")
         }
         // UI dates keep LiveStair's Gregorian Japanese roles and local day.
         do {

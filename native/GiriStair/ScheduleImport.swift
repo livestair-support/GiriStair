@@ -117,12 +117,12 @@ private final class GiriScheduleReader: NSObject, ObservableObject, WKNavigation
         for (const element of document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading],a[href]")) {
             if (element.tagName !== "A") {
                 const text = (element.textContent || "").trim().slice(0, 80);
-                if (/過去|参加履歴|終了した|今後|これから|開催予定/.test(text)) heading = text;
+                if (/過去|参加履歴|終了した|今後|これから|開催予定|みんなのイベント|おすすめ|オススメ|関連イベント|近日開催|注目のイベント|人気のイベント|新着イベント/.test(text)) heading = text;
                 else if (/^H[12]$/.test(element.tagName) && !element.querySelector("a")) heading = "";
                 continue;
             }
             const href = element.href;
-            if (typeof href !== "string" || !href.startsWith("https://") || element.closest("nav,footer")) continue;
+            if (typeof href !== "string" || !href.startsWith("https://") || element.closest("nav,footer,aside")) continue;
             const title = ((element.innerText || element.textContent || "").trim() || element.title ||
                 element.getAttribute("aria-label") || element.querySelector("img[alt]")?.alt || "").slice(0, 240);
             if (!title) continue;

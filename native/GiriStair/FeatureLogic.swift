@@ -4383,3 +4383,46 @@ struct GiriTabTaps {
         return false
     }
 }
+
+
+/// LiveStair の一覧と同じく、各欄の候補にはその欄以外の条件を適用する。
+/// 参加者は複数を同時に選ぶので、選択中の全員が参加した会から次の人を探す。
+struct GiriEventListMatches {
+    var events: [GiriEvent] = []
+    var years = Set<String>()
+    var venues = Set<String>()
+    var hosts = Set<String>()
+    var players = Set<String>()
+    var stages = Set<String>()
+}
+
+func giriEventListMatches(in events: [GiriEvent], year: String?, venue: String?, hostKeys: Set<String>,
+                          playerKeys: [Set<String>], stage: String?, collectChoices: Bool,
+                          date: (GiriEvent) -> Date?) -> GiriEventListMatches {
+    let calendar = Calendar(identifier: .gregorian)
+    var result = GiriEventListMatches()
+    for event in events {
+        let people = (collectChoices || !playerKeys.isEmpty) ? event.participants + event.teams.flatMap(\.members) : []
+        if !playerKeys.isEmpty {
+            let keys = Set(people.map(playerSearchKey))
+            guard playerKeys.allSatisfy({ !$0.isDisjoint(with: keys) }) else { continue }
+        }
+        let eventYear = (collectChoices || year != nil) ? date(event).map { String(calendar.component(.year, from: $0)) } : nil
+        let hosts = [event.organizer] + event.coOrganizers
+        let stages = (collectChoices || stage != nil) && event.eventFormat.hasOnlineRounds ? event.effectiveRounds.map(\.name) : []
+        let yearMatches = year == nil || year == eventYear
+        let venueMatches = venue == nil || venue == event.venue
+        let hostMatches = hostKeys.isEmpty || hosts.contains { hostKeys.contains(playerSearchKey($0)) }
+        let stageMatches = stage.map { stages.contains($0) } ?? true
+        if yearMatches && venueMatches && hostMatches && stageMatches {
+            result.events.append(event)
+            if collectChoices { result.players.formUnion(people) }
+        }
+        guard collectChoices else { continue }
+        if venueMatches && hostMatches && stageMatches, let eventYear { result.years.insert(eventYear) }
+        if yearMatches && hostMatches && stageMatches && !event.venue.isEmpty { result.venues.insert(event.venue) }
+        if yearMatches && venueMatches && stageMatches { result.hosts.formUnion(hosts.filter { !$0.isEmpty }) }
+        if yearMatches && venueMatches && hostMatches { result.stages.formUnion(stages.filter { !$0.isEmpty }) }
+    }
+    return result
+}

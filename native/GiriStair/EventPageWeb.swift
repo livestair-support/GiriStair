@@ -605,6 +605,8 @@ func giriScheduleItems(_ links: [GiriScheduleLink], page: URL, now: Date = Date(
               let absolute = URL(string: href, relativeTo: page)?.absoluteURL,
               let url = giriScheduleURL(absolute.absoluteString), url.host?.lowercased() == page.host?.lowercased(),
               giriScheduleKey(url) != sourceKey else { continue }
+        // プロフィールの下に並ぶほかの人へのおすすめは、本人の参加予定に含めない。
+        if !link.heading.contains("開催予定") && giriIsEventPageFooter(link.heading) { continue }
         let title = giriCollapsedWebText(link.title)
         let path = url.path.lowercased()
         guard !title.isEmpty, !["次へ", "前へ", "もっと見る", "過去の予定", "今後の予定", "一覧"].contains(title),

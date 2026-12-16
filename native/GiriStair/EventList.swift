@@ -35,32 +35,29 @@ struct GiriListView: View {
             $0.eventFormat == selectedFormat && ($0.onlineSiteId == nil || $0.isActualParticipant || $0.isInterested)
         }
     }
-    private var years: [String] {
-        Array(Set(searchableEvents.compactMap {
-            GiriEventPresentation.date($0).map { String(Calendar(identifier: .gregorian).component(.year, from: $0)) }
-        })).sorted(by: >)
+    /// 選択中の条件は、組み合わせが0件になっても外せるように残す。
+    private func options(_ values: Set<String>, keeping selected: String) -> [String] {
+        (selected == "all" ? values : values.union([selected])).sorted()
     }
-    private var venueNames: [String] { Array(Set(searchableEvents.map(\.venue).filter { !$0.isEmpty })).sorted() }
-    private var playerNames: [String] {
-        // 別名義をまとめて表示する人は、本名義だけを出す。
+
+    private func playerNames(_ candidates: Set<String>) -> [String] {
         let merged = store.mergedAliasOwners
-        var names: [String] = []
-        var seen = Set<String>()
-        for name in searchableEvents.flatMap({ $0.participants + $0.teams.flatMap(\.members) }) {
+        var names = Array(selectedPlayers)
+        var seen = Set(names.map(playerSearchKey))
+        for name in candidates.sorted() {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let shown = merged[playerSearchKey(trimmed)] ?? trimmed
             if seen.insert(playerSearchKey(shown)).inserted { names.append(shown) }
         }
-        return names.sorted { first, second in
-            let firstPlayer = store.players.first { playerSearchKey($0.name) == playerSearchKey(first) }
-            let secondPlayer = store.players.first { playerSearchKey($0.name) == playerSearchKey(second) }
-            let firstReading = firstPlayer.flatMap { $0.furigana.isEmpty ? nil : $0.furigana } ?? first
-            let secondReading = secondPlayer.flatMap { $0.furigana.isEmpty ? nil : $0.furigana } ?? second
-            return firstReading.localizedStandardCompare(secondReading) == .orderedAscending
+        let readings = Dictionary(store.players.map { (playerSearchKey($0.name), $0.furigana.isEmpty ? $0.name : $0.furigana) },
+                                  uniquingKeysWith: { first, _ in first })
+        return names.sorted {
+            let first = readings[playerSearchKey($0)] ?? $0
+            let second = readings[playerSearchKey($1)] ?? $1
+            return first.localizedStandardCompare(second) == .orderedAscending
         }
     }
-    private var stageNames: [String] { Array(Set(searchableEvents.flatMap { $0.effectiveRounds.map(\.name) })).sorted() }
     /// 折りたたんだ時に出す、初期状態と違う条件。
     private var collapsedConditions: [String] {
         var values: [String] = []
@@ -86,28 +83,21 @@ struct GiriListView: View {
         return options
     }
     /// 主催者・共催（団体を含む）の名前。
-    private var hostNames: [String] {
-        var names: [String] = []
-        var seen = Set<String>()
-        for event in searchableEvents {
-            for name in [event.organizer] + event.coOrganizers {
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && seen.insert(playerSearchKey(trimmed)).inserted { names.append(trimmed) }
-            }
+    private func hostNames(_ candidates: Set<String>) -> [String] {
+        var names: [String] = hostFilter == "all" ? [] : [hostFilter]
+        var seen = Set(names.map(playerSearchKey))
+        for name in candidates.sorted() {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && seen.insert(playerSearchKey(trimmed)).inserted { names.append(trimmed) }
         }
-        if hostFilter != "all" && seen.insert(playerSearchKey(hostFilter)).inserted { names.append(hostFilter) }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
     private func isHosted(_ event: GiriEvent, keys: Set<String>) -> Bool {
         keys.contains(playerSearchKey(event.organizer)) || event.coOrganizers.contains { keys.contains(playerSearchKey($0)) }
     }
-    private var filteredEvents: [GiriEvent] {
+    private func filteredEvents(now: Date) -> GiriEventListMatches {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let now = Date()
-        // 別名義をまとめて表示する人は、別名義で入った会も同じ人として探す。
-        let playerKeySets = selectedPlayers.map { store.nameKeys(for: $0) }
-        let hostKeys = hostFilter == "all" ? Set<String>() : store.nameKeys(for: hostFilter)
-        return searchableEvents.filter { event in
+        let candidates = searchableEvents.filter { event in
             if meeting != "all" && event.meetingFilterKey != meeting { return false }
             switch status {
             case "interested": if !event.isInterested { return false }
@@ -117,27 +107,15 @@ struct GiriListView: View {
                 let phase = event.participationState(now: now)
                 if attended ? phase != .completed : (phase != .upcoming && phase != .ongoing) { return false }
             }
-            if year != "all" {
-                guard let date = GiriEventPresentation.date(event),
-                      String(Calendar(identifier: .gregorian).component(.year, from: date)) == year else { return false }
-            }
-            // 会場・参加者の条件は、その行を表示する形式（生・短考・スプシ系）でだけ使う。
-            // 形式を切り替えても条件は残し、長考では適用しない。
-            if hasParticipantFilter && venue != "all" && event.venue != venue { return false }
-            // LiveStair selectedArtists is an AND filter, retaining all selected people.
-            if hasParticipantFilter && !playerKeySets.isEmpty && !playerKeySets.allSatisfy({ keys in
-                (event.participants + event.teams.flatMap(\.members)).contains { keys.contains(playerSearchKey($0)) }
-            }) { return false }
-            if hasParticipantFilter && !hostKeys.isEmpty && !isHosted(event, keys: hostKeys) { return false }
             if site != "all" && event.onlineSiteId != site { return false }
-            if meeting != "casual" && stage != "all" && !event.effectiveRounds.contains(where: { $0.name == stage }) { return false }
+            guard !query.isEmpty else { return true }
             let venueRecord = store.venues.first { $0.id == event.venueId || $0.name == event.venue }
             let siteRecord = store.onlineSites.first { $0.id == event.onlineSiteId }
-            guard !query.isEmpty else { return true }
             // 会場は部屋あり・なしのどちらでも、シリーズ名でも探せる。
             var fields: [String] = [event.title, event.organizer, event.venue, event.venueRoom, event.venue + event.venueRoom,
                                     event.memo, event.affiliation, event.block, venueRecord?.prefecture ?? "", siteRecord?.name ?? ""]
             fields.append(event.seriesTitle)
+            fields += event.effectiveRounds.map(\.name)
             fields += event.coOrganizers
             fields += event.reserves
             fields += event.participants
@@ -145,13 +123,22 @@ struct GiriListView: View {
             let text = fields.joined(separator: " ")
             let compactQuery = query.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "　", with: "")
             return text.localizedStandardContains(query) || (event.venue + event.venueRoom).replacingOccurrences(of: " ", with: "").localizedStandardContains(compactQuery)
-        }.sorted { a, b in
-            let ad = GiriEventPresentation.date(a), bd = GiriEventPresentation.date(b)
+        }
+        // 形式を切り替えても選択を保ち、欄のない長考では会場・主催者・参加者を適用しない。
+        var matches = giriEventListMatches(in: candidates, year: year == "all" ? nil : year,
+                                           venue: hasParticipantFilter && venue != "all" ? venue : nil,
+                                           hostKeys: hasParticipantFilter && hostFilter != "all" ? store.nameKeys(for: hostFilter) : [],
+                                           playerKeys: hasParticipantFilter ? selectedPlayers.map { store.nameKeys(for: $0) } : [],
+                                           stage: meeting != "casual" && stage != "all" ? stage : nil,
+                                           collectChoices: !isCollapsed) { GiriEventPresentation.date($0, now: now) }
+        matches.events.sort { a, b in
+            let ad = GiriEventPresentation.date(a, now: now), bd = GiriEventPresentation.date(b, now: now)
             if ad == nil && bd == nil { return a.createdAt > b.createdAt }
             guard let ad else { return false }; guard let bd else { return true }
             if ad == bd { return a.title.localizedStandardCompare(b.title) == .orderedAscending }
             return (ascending ?? !attended) ? ad < bd : ad > bd
         }
+        return matches
     }
     private var visibleSites: [OnlineSite] { monitoredSites.filter { !$0.isPaused } }
     /// しばらく休んでいるサイト。カードは出さず、一覧の下に件数と戻り道だけを出す。
@@ -166,7 +153,7 @@ struct GiriListView: View {
     // A monitored site's current periods already appear in its status card.
     // Keep those same cycles out of the adjacent list rather than duplicating
     // the site and its current posting/voting as unrelated cards.
-    private func eventCards(excluding sites: [OnlineSite]) -> [GiriEvent] {
+    private func eventCards(_ filteredEvents: [GiriEvent], excluding sites: [OnlineSite]) -> [GiriEvent] {
         let displayedSiteIDs = Set(sites.map(\.id))
         return filteredEvents.filter { event in
             guard let siteID = event.onlineSiteId else { return true }
@@ -177,37 +164,38 @@ struct GiriListView: View {
 
     var body: some View {
         TimelineView(.periodic(from: timelineStart, by: 60)) { context in
+            let matches = isCalendar ? GiriEventListMatches() : filteredEvents(now: context.date)
             VStack(spacing: 0) {
                 if isCalendar {
                     ScrollView { GiriCalendarView(events: store.events) }
                 } else {
                     let sites = visibleSites
-                    let cards = eventCards(excluding: sites)
+                    let cards = eventCards(matches.events, excluding: sites)
                     GiriFormatPicker(selection: $selectedFormat, formats: store.preferences.visibleFormatOrder)
                         .padding(.horizontal, 18).padding(.bottom, 8)
                     Picker("表示", selection: Binding(get: { attended }, set: { attended = $0; status = "all" })) {
                         Text("参加中・参加予定").tag(false)
                         Text("参加済").tag(true)
                     }.pickerStyle(.segmented).tint(accent).padding(.horizontal, 18).padding(.bottom, 8)
-                    filterHeader(count: sites.count + cards.count)
+                    filterHeader(count: sites.count + cards.count, choices: matches)
                     eventList(now: context.date, visibleSites: sites, eventCards: cards)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showsPlayerDropdown {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { closePlayerDropdown() }
+                        .zIndex(998)
+                    playerDropdownPanel(matches.players)
+                        .padding(.top, 112).padding(.trailing, 18)
+                        .zIndex(999)
                 }
             }
         }
         .scrollDismissesKeyboard(.interactively)
         .background(appBackgroundColor)
         .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
-        .overlay(alignment: .topTrailing) {
-            if showsPlayerDropdown {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .onTapGesture { closePlayerDropdown() }
-                    .zIndex(998)
-                playerDropdownPanel
-                    .padding(.top, 112).padding(.trailing, 18)
-                    .zIndex(999)
-            }
-        }
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             if !didInitializeFormat {
@@ -323,8 +311,12 @@ struct GiriListView: View {
             .frame(width: 44, height: 44).background(appCardColor).clipShape(Circle())
             .overlay { Circle().stroke(Color.primary.opacity(0.10), lineWidth: 1) }
     }
-    private func filterHeader(count: Int) -> some View {
+    private func filterHeader(count: Int, choices: GiriEventListMatches) -> some View {
         GiriFilterCard(accent: accent, count: count, collapsed: $isCollapsed, conditions: collapsedConditions) {
+            let years = options(choices.years, keeping: year).reversed()
+            let venueNames = options(choices.venues, keeping: venue)
+            let hosts = hostNames(choices.hosts)
+            let stageNames = options(choices.stages, keeping: stage)
             AppSearchField(text: $search, placeholder: selectedFormat.hasLiveTiming ? "会・大会名・会場・主催者・参加者・メモ" : "大会・サイト・段階・ブロック・メモ")
                 .padding(.bottom, 2)
             separator
@@ -337,11 +329,11 @@ struct GiriListView: View {
                 separator
                 participantFilter
                 separator
-                GiriListFilterMenu(title: "会場", selection: $venue, options: [("all", "全会場")] + (venueNames + (venue != "all" && !venueNames.contains(venue) ? [venue] : [])).map { ($0, $0) })
+                GiriListFilterMenu(title: "会場", selection: $venue, options: [("all", "全会場")] + venueNames.map { ($0, $0) })
             }
-            if hasParticipantFilter && (!hostNames.isEmpty || hostFilter != "all") {
+            if hasParticipantFilter && !hosts.isEmpty {
                 separator
-                GiriListFilterMenu(title: "主催者", selection: $hostFilter, options: [("all", "全主催者")] + hostNames.map { ($0, $0) })
+                GiriListFilterMenu(title: "主催者", selection: $hostFilter, options: [("all", "全主催者")] + hosts.map { ($0, $0) })
             }
             if selectedFormat == .onlineLong {
                 separator
@@ -369,9 +361,9 @@ struct GiriListView: View {
     }
     // ContentView.swift liveListArtistDropdownPanel / liveListArtistDropdownRow.
     // Individual selections keep this panel open so many people can be chosen.
-    private var playerDropdownPanel: some View {
+    private func playerDropdownPanel(_ candidates: Set<String>) -> some View {
         let query = playerSearchKey(playerSearch)
-        let names = playerNames.filter { name in
+        let names = playerNames(candidates).filter { name in
             guard !query.isEmpty else { return true }
             let reading = store.playerByName(name)?.furigana ?? ""
             return playerSearchKey(name).contains(query) || playerSearchKey(reading).contains(query)
