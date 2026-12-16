@@ -8,7 +8,7 @@ final class TabNavigationTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testAddSecondPromptFromSiteHistoryAndOpenFirst() {
+    func testAddSecondPromptFromSiteHistoryAndOpenFirst() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--uitest-tab-navigation", "--uitest-minimal-navigation", "--uitest-site-prompts"]
         app.launch()
@@ -58,6 +58,38 @@ final class TabNavigationTests: XCTestCase {
         order.tap()
         app.buttons["追加順"].tap()
         XCTAssertLessThan(addedFirst.frame.minY, addedLast.frame.minY)
+
+        try editAnswer(in: app, row: app.staticTexts["answer.text.newer"], fieldID: "answer.input.own", text: "後に追加した回答")
+        app.buttons["キャンセル"].tap()
+        XCTAssertTrue(app.buttons["投稿"].waitForExistence(timeout: 6))
+
+        app.segmentedControls.buttons["他人の回答"].tap()
+        let last = app.staticTexts["回答者24"]
+        for _ in 0..<6 {
+            if last.exists && last.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        let other = app.descendants(matching: .any).matching(identifier: "answer.input.others").firstMatch
+        XCTAssertFalse(other.exists && other.isHittable)
+        try editAnswer(in: app, row: last, fieldID: "answer.input.others", text: "回答24")
+        app.buttons["更新"].tap()
+        XCTAssertTrue(app.buttons["投稿"].waitForExistence(timeout: 6))
+    }
+
+    private func editAnswer(in app: XCUIApplication, row: XCUIElement, fieldID: String, text: String) throws {
+        row.press(forDuration: 1)
+        // ナビゲーションバーにも同名のボタンがあるので、長押し中に押せる項目を選ぶ。
+        let edit = try XCTUnwrap(app.buttons.matching(identifier: "編集").allElementsBoundByIndex.first { $0.isHittable })
+        edit.tap()
+        let field = app.descendants(matching: .any).matching(identifier: fieldID).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        XCTAssertTrue(field.isHittable)
+        XCTAssertEqual(field.value as? String, text)
+        // タップや手動スクロールで移動漏れを補わない。
+        field.typeText("X")
+        XCTAssertTrue((field.value as? String)?.contains("X") == true)
+        XCTAssertTrue(app.buttons["更新"].isHittable)
     }
 
     func testSettingsShowsBothSupportLinks() {

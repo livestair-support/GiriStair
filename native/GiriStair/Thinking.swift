@@ -1158,7 +1158,7 @@ private struct GiriThoughtNotePage: View {
     private var event: GiriEvent? { store.events.first { $0.id == note?.eventId } }
     var body: some View {
         ScrollViewReader { proxy in
-            pageForm.environment(\.giriRevealPosting, { giriRevealPostingForm(proxy) })
+            pageForm.environment(\.giriRevealPosting, { proxy.scrollTo(giriPostingFormID, anchor: .bottom) })
         }
         .navigationTitle(note?.kind == .prompts ? "お題" : note?.kind == .free ? "メモ" : "お題/回答")
     }
@@ -1372,6 +1372,7 @@ private struct GiriThoughtNoteRows: View {
     @State private var newOtherAnswerer = ""
     @State private var newOtherAnswer = ""
     @FocusState private var addingAnswer: Bool
+    @State private var pendingEditFocus: GiriAnswerMode?
     /// 自分の回答案と他人の回答の並びを別々に端末に残す。
     @AppStorage("giriAnswerOrder") private var answerOrder = GiriAnswerOrder.added.rawValue
     @AppStorage("giriOtherAnswerOrder") private var otherAnswerOrder = GiriAnswerOrder.added.rawValue
@@ -1398,11 +1399,10 @@ private struct GiriThoughtNoteRows: View {
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
+                postingForm(for: modeBinding.wrappedValue)
                 if modeBinding.wrappedValue == .own {
-                    postingForm
                     ownList(own)
                 } else {
-                    othersPostingForm
                     othersList(others)
                 }
                 if !note.memo.isEmpty {
@@ -1508,23 +1508,41 @@ private struct GiriThoughtNoteRows: View {
         .tint(AppSectionAccent.memo)
     }
 
-    /// 他人の回答の投稿：回答者と回答を入れて「投稿」。
-    private var othersPostingForm: some View {
+    /// 画面外の入力欄は、スクロールして行が表示されてから本文にフォーカスする。
+    private func postingForm(for mode: GiriAnswerMode) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(editingOtherID == nil ? "他人の回答を投稿" : "他人の回答を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            GiriPlayerSuggestionField(title: "回答者", text: $newOtherAnswerer)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            TextField("回答を入力してください", text: $newOtherAnswer, axis: .vertical)
-                .lineLimit(2...6)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            postingButtons(editing: editingOtherID != nil, disabled: newOtherAnswerer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                           || newOtherAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           post: postOtherAnswer)
+            if mode == .own { ownPostingFields } else { othersPostingFields }
         }
         .padding(.vertical, 4)
-        .sheet(isPresented: editingAnswerShown) { answerEditSheet }
+        .id(giriPostingFormID)
+        .onChange(of: pendingEditFocus, initial: true) { _, requested in
+            guard requested == mode else { return }
+            pendingEditFocus = nil
+            addingAnswer = true
+        }
+        .task(id: addingAnswer) {
+            // キーボードが開いた後も「投稿」または「更新」まで見せる。
+            guard addingAnswer else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) { revealPosting?() }
+        }
+    }
+
+    /// 他人の回答の投稿：回答者と回答を入れて「投稿」。
+    @ViewBuilder private var othersPostingFields: some View {
+        Text(editingOtherID == nil ? "他人の回答を投稿" : "他人の回答を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        GiriPlayerSuggestionField(title: "回答者", text: $newOtherAnswerer)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        TextField("回答を入力してください", text: $newOtherAnswer, axis: .vertical)
+            .lineLimit(2...6)
+            .focused($addingAnswer)
+            .accessibilityIdentifier("answer.input.others")
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        postingButtons(editing: editingOtherID != nil, disabled: newOtherAnswerer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                       || newOtherAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       post: postOtherAnswer)
     }
 
     private func postOtherAnswer() {
@@ -1563,6 +1581,7 @@ private struct GiriThoughtNoteRows: View {
                     else { Text(giriCharacterWrapped(record.text)) }
                 }
                 .font(.subheadline)
+                .accessibilityIdentifier("answer.text." + record.id)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if record.isSubmitted {
                     Text(isLong ? "採用" : "出した").font(.caption.weight(.semibold)).foregroundStyle(accentActionColor)
@@ -1609,18 +1628,21 @@ private struct GiriThoughtNoteRows: View {
         editingAnswerText = record.text
         editingAnswerID = record.id
         guard part != .overview else { return }
+        let target: GiriAnswerMode = record.isOwn ? .own : .others
+        mode?.wrappedValue = target
         if record.isOwn {
-            if let mode { mode.wrappedValue = .own }
             newAnswer = record.text
-            addingAnswer = true
         } else {
-            if let mode { mode.wrappedValue = .others }
             newOtherAnswerer = record.answerer
             newOtherAnswer = record.text
         }
+        // 同じ欄にフォーカスが残っている時も、編集を押すたびに戻す。
+        pendingEditFocus = target
+        revealPosting?()
     }
 
     private func cancelEditing() {
+        pendingEditFocus = nil
         editingAnswerID = nil
         newAnswer = ""
         newOtherAnswer = ""
@@ -1666,23 +1688,15 @@ private struct GiriThoughtNoteRows: View {
     }
 
     /// 長考の投稿フォーム：回答案を1つずつ書いて「投稿」で足す（改行は回答の中の改行）。
-    private var postingForm: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(editingOwnID == nil ? "回答案を投稿" : "回答案を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            TextField("回答案を入力してください", text: $newAnswer, axis: .vertical)
-                .lineLimit(2...6)
-                .focused($addingAnswer)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
-            postingButtons(editing: editingOwnID != nil, disabled: newAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, post: postAnswer)
-        }
-        .padding(.vertical, 4)
-        // 0.21：入力を始めたら、見出し（回答案を投稿）と「投稿」が両方見える位置までずらす。
-        .id(giriPostingFormID)
-        .onChange(of: addingAnswer) { _, focused in
-            if focused { revealPosting?() }
-        }
-        .sheet(isPresented: editingAnswerShown) { answerEditSheet }
+    @ViewBuilder private var ownPostingFields: some View {
+        Text(editingOwnID == nil ? "回答案を投稿" : "回答案を編集").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        TextField("回答案を入力してください", text: $newAnswer, axis: .vertical)
+            .lineLimit(2...6)
+            .focused($addingAnswer)
+            .accessibilityIdentifier("answer.input.own")
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.secondarySystemBackground)))
+        postingButtons(editing: editingOwnID != nil, disabled: newAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, post: postAnswer)
     }
 
     private func postAnswer() {
@@ -3080,7 +3094,7 @@ struct GiriAnswerModePage: View {
     private var event: GiriEvent? { store.events.first { $0.id == note?.eventId } }
     var body: some View {
         ScrollViewReader { proxy in
-            pageForm.environment(\.giriRevealPosting, { giriRevealPostingForm(proxy) })
+            pageForm.environment(\.giriRevealPosting, { proxy.scrollTo(giriPostingFormID, anchor: .bottom) })
         }
     }
 
@@ -3321,14 +3335,5 @@ extension EnvironmentValues {
     var giriRevealPosting: (() -> Void)? {
         get { self[GiriRevealPostingKey.self] }
         set { self[GiriRevealPostingKey.self] = newValue }
-    }
-}
-
-/// キーボードが出てから、入力欄の行の下端（「投稿」）を見える位置へずらす。
-@MainActor
-func giriRevealPostingForm(_ proxy: ScrollViewProxy) {
-    Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(350))
-        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(giriPostingFormID, anchor: .bottom) }
     }
 }
