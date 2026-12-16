@@ -263,7 +263,7 @@ struct GiriSiteDetail: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if !settings.seasonName.isEmpty { Text(settings.seasonName).font(.subheadline.weight(.semibold)) }
                             seasonTotalsRows(site: site, seasonID: settings.seasonID, seasonName: settings.seasonName)
-                            Text("参加履歴の各回の「お題・回答」で、提出した回答の点数を入れると集計されます。")
+                            Text("参加履歴の各回で、提出した回答の得点と投票人数を入れると集計されます。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -531,11 +531,13 @@ struct GiriSiteDetail: View {
                 Button { navigation.openThought(noteID: note.id) } label: { historyPromptRow(note) }
                     .buttonStyle(.plain)
             }
+            let progress = GiriCycleAnswerProgress(eventID: event.id, notes: prompts)
+            if progress.total > 0 { Text(progress.text).font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 16) {
                 GiriAddPromptButton(event: event, roundID: event.effectiveRounds.first?.id, source: "history")
                 if event.hasEnded() && !event.siteSkipped {
                     Button { route = .cycleResult(event.id) } label: {
-                        Label(event.hasCycleResult ? "結果を直す" : "結果を記録", systemImage: "square.and.pencil")
+                        Label(event.hasCycleResult || progress.recorded > 0 ? "結果を直す" : "結果を記録", systemImage: "square.and.pencil")
                     }
                 }
             }

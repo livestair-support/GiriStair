@@ -744,7 +744,9 @@ struct GiriEventDetail: View {
             if !event.cycleResult.isEmpty { Text(event.cycleResult).textSelection(.enabled) }
             if !event.nextAffiliation.isEmpty { detailValue("変更後のリーグ", event.nextAffiliation) }
             if let effective = event.nextLeagueEffectiveDate, event.leagueMovement != .unchanged { detailValue("リーグ変更の適用日", GiriDateText.dateTime(effective)) }
-            NavigationLink(event.hasCycleResult ? "結果を編集" : "結果を入力") { GiriCycleResultEditor(eventID: eventID) }
+            let progress = GiriCycleAnswerProgress(eventID: event.id, notes: store.notes)
+            if progress.total > 0 { Text(progress.text).font(.subheadline).foregroundStyle(.secondary) }
+            NavigationLink(event.hasCycleResult || progress.recorded > 0 ? "結果を編集" : "結果を入力") { GiriCycleResultEditor(eventID: eventID) }
         }.appEventDetailCardStyle(accentColor: AppSectionAccent.ticket)
     }
 
@@ -790,7 +792,10 @@ struct GiriEventDetail: View {
                 guard let end = round.votingEnd, end <= now else { return false }
                 let key = "round:" + round.id
                 guard !event.promptedResultKeys.contains(key) else { return false }
-                if event.meetingType == .casual { return !event.hasCycleResult }
+                if event.meetingType == .casual {
+                    let progress = GiriCycleAnswerProgress(eventID: event.id, notes: store.notes)
+                    return !event.hasCycleResult && (progress.total == 0 || progress.recorded < progress.total)
+                }
                 // 0.37：お題/回答で提出した回答の結果を入れた回は、入力済みとして案内しない。
                 return !event.hasRecordedResult(for: round)
                     && giriRoundOwnAnswerResults(in: store.notes, eventID: event.id, roundID: round.id).isEmpty

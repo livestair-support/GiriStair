@@ -488,6 +488,9 @@ struct GiriSitePeriodActions: View {
         var parts: [String] = []
         if !event.cycleResult.isEmpty { parts.append(event.cycleResult) }
         if let rank = event.cyclePlacement { parts.append("\(rank)位") }
+        let progress = GiriCycleAnswerProgress(eventID: event.id, notes: store.notes)
+        if progress.total > 0 { parts.append(progress.text) }
+        if parts.isEmpty && event.hasCycleResult { return "記録済み" }
         return parts.isEmpty ? "未入力" : parts.joined(separator: "・")
     }
 

@@ -555,8 +555,22 @@ final class GiriStore: ObservableObject {
     }
     /// A qualification is a historical result, not an inferred promotion.
     /// Future-season league changes are stored with their effective date.
-    func saveCycleResult(event candidate: GiriEvent, nextAffiliation: String? = nil) throws {
+    func saveCycleResult(event candidate: GiriEvent, nextAffiliation: String? = nil,
+                         answerNotes: [ThoughtNote] = [], originals: [ThoughtNote] = [], keepBlock: Bool = false) throws {
         var event = Self.normalizedEvent(candidate)
+        // 同じ回の別のお題や他のタブで変更された回答を、画面を開いた時の内容で上書きしない。
+        var changes: [ThoughtNote] = []
+        for var note in answerNotes {
+            guard let original = originals.first(where: { $0.id == note.id }), original != note else { continue }
+            guard note.eventId == event.id, note.kind == .answers,
+                  notes.first(where: { $0.id == note.id }) == original else {
+                throw GiriDataError.invalid("編集したお題が別の画面で変更されました。結果を開き直してください。")
+            }
+            note.updatedAt = Date()
+            note = Self.normalizedNote(note)
+            try note.validate()
+            changes.append(note)
+        }
         if let nextAffiliation { event.nextAffiliation = nextAffiliation.trimmingCharacters(in: .whitespacesAndNewlines) }
         try event.validate()
         if let target = nextAffiliation?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -567,6 +581,10 @@ final class GiriStore: ObservableObject {
         }
         try mutate { next in
             Self.upsert(event, into: &next.events)
+            for note in changes { Self.upsert(note, into: &next.notes) }
+            if keepBlock, let index = next.onlineSites.firstIndex(where: { $0.id == event.onlineSiteId }) {
+                next.onlineSites[index].block = event.block
+            }
             guard event.isActualParticipant, let siteID = event.onlineSiteId,
                   let siteIndex = next.onlineSites.firstIndex(where: { $0.id == siteID }),
                   next.onlineSites[siteIndex].hasAffiliations else { return }
