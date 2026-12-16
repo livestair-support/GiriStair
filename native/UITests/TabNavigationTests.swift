@@ -36,7 +36,28 @@ final class TabNavigationTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 6))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'round.prompt.'")).count, 2)
         first.tap()
-        XCTAssertTrue(app.buttons["お題を上に固定"].waitForExistence(timeout: 6))
+        let pin = app.buttons["お題を上に固定"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 6))
+        let copy = app.buttons["お題をコピー"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        copy.tap()
+        pin.tap()
+        XCTAssertTrue(app.buttons["お題の固定を外す"].waitForExistence(timeout: 6))
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        copy.tap()
+
+        let order = app.buttons["answers.order.own"]
+        let addedFirst = app.buttons["answer.submit.older"]
+        let addedLast = app.buttons["answer.submit.newer"]
+        XCTAssertTrue(order.waitForExistence(timeout: 6))
+        order.tap()
+        app.buttons["新しい順"].tap()
+        XCTAssertTrue(addedFirst.waitForExistence(timeout: 6))
+        XCTAssertTrue(addedLast.waitForExistence(timeout: 6))
+        XCTAssertLessThan(addedLast.frame.minY, addedFirst.frame.minY)
+        order.tap()
+        app.buttons["追加順"].tap()
+        XCTAssertLessThan(addedFirst.frame.minY, addedLast.frame.minY)
     }
 
     func testSettingsShowsBothSupportLinks() {

@@ -635,6 +635,7 @@ struct GiriThinkingView: View {
     }
 
     @ViewBuilder private func noteMenu(_ note: ThoughtNote) -> some View {
+        GiriPromptCopyButton(note: note)
         Button("編集", systemImage: "pencil") { editing = note }
         if note.kind == .prompts {
             Button(note.isStarred ? "優先を外す" : "優先にする", systemImage: note.isStarred ? "star.slash" : "star") {
@@ -1087,6 +1088,7 @@ struct GiriRoundWorkspaceSections: View {
                     }
                     .accessibilityIdentifier("round.prompt.\(note.id)")
                     .contextMenu {
+                        GiriPromptCopyButton(note: note)
                         Button("編集", systemImage: "pencil") { editing = note }
                         Button("削除", systemImage: "trash", role: .destructive) { deleteCandidate = note }
                     }
@@ -1370,13 +1372,13 @@ private struct GiriThoughtNoteRows: View {
     @State private var newOtherAnswerer = ""
     @State private var newOtherAnswer = ""
     @FocusState private var addingAnswer: Bool
-    /// 0.15：回答案の並び（追加順・印の順）。端末に残す。
+    /// 自分の回答案と他人の回答の並びを別々に端末に残す。
     @AppStorage("giriAnswerOrder") private var answerOrder = GiriAnswerOrder.added.rawValue
+    @AppStorage("giriOtherAnswerOrder") private var otherAnswerOrder = GiriAnswerOrder.added.rawValue
     @Environment(\.giriRevealPosting) private var revealPosting
     @State private var editingAnswerID: String?
     @State private var editingAnswerText = ""
     private var isLong: Bool { note.effectiveFormat(event: event) == .onlineLong }
-    private var order: GiriAnswerOrder { GiriAnswerOrder(rawValue: answerOrder) ?? .added }
     var body: some View {
         if part != .answers { promptRows }
         // 0.37：自分のお題（prompts）も、想定回答と他の人の回答を入れられる。
@@ -1446,38 +1448,48 @@ private struct GiriThoughtNoteRows: View {
 
     private var modeBinding: Binding<GiriAnswerMode> { mode ?? .constant(.own) }
 
-    /// 自分の回答の一覧（並びの切り替え・印・出す回答）。
-    @ViewBuilder private func ownList(_ own: [AnswerRecord]) -> some View {
-        if !own.isEmpty {
-            HStack(spacing: 8) {
-                Text(note.kind == .prompts ? "想定回答" : isLong ? "回答案（出す回答に印）" : "自分の回答").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                if own.count > 1 {
-                    // 並びはアイコンのプルダウンで選ぶ。
-                    Menu {
-                        Picker("並び", selection: $answerOrder) {
-                            ForEach(GiriAnswerOrder.allCases) { Text($0.title).tag($0.rawValue) }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(accentActionColor)
-                            .frame(width: 32, height: 28)
-                            .contentShape(Rectangle())
+    private func answerListHeader(_ title: String, count: Int, selection: Binding<String>, own: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            if count > 1 {
+                let orders: [GiriAnswerOrder] = own ? GiriAnswerOrder.allCases : [.added, .newest]
+                Menu {
+                    Picker("並び", selection: selection) {
+                        ForEach(orders) { Text($0.title).tag($0.rawValue) }
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("回答の並び（\(order.title)）")
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accentActionColor)
+                        .frame(width: 32, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("回答の並び（\((GiriAnswerOrder(rawValue: selection.wrappedValue) ?? .added).title)）")
+                .accessibilityIdentifier(own ? "answers.order.own" : "answers.order.others")
             }
         }
-        ForEach(giriSortedAnswers(own, order: order)) { record in ownRow(record) }
+    }
+
+    @ViewBuilder private func ownList(_ own: [AnswerRecord]) -> some View {
+        if !own.isEmpty {
+            let title = note.kind == .prompts ? "想定回答" : isLong ? "回答案（出す回答に印）" : "自分の回答"
+            answerListHeader(title, count: own.count, selection: $answerOrder, own: true)
+        }
+        ForEach(giriSortedAnswers(own, order: GiriAnswerOrder(rawValue: answerOrder) ?? .added)) { record in
+            ownRow(record)
+        }
     }
 
     @ViewBuilder private func othersList(_ others: [AnswerRecord]) -> some View {
         if !others.isEmpty {
-            Text("他人の回答（ツボ）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            answerListHeader("他人の回答（ツボ）", count: others.count, selection: $otherAnswerOrder, own: false)
         }
-        ForEach(others) { record in otherRow(record) }
+        ForEach(giriSortedAnswers(others, order: GiriAnswerOrder(rawValue: otherAnswerOrder) ?? .added)) { record in
+            otherRow(record)
+        }
     }
 
     /// このお題に参加したか。参加していないお題（参加していないブロックのお題を考えるなど）は一覧で下に分ける。
@@ -1542,6 +1554,7 @@ private struct GiriThoughtNoteRows: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(record.isSubmitted ? "提出した回答の印を外す" : "提出した回答にする")
+                .accessibilityIdentifier("answer.submit." + record.id)
                 if !record.mark.isEmpty {
                     Text(record.mark).font(.subheadline.weight(.bold)).foregroundStyle(AppSectionAccent.ticket)
                 }
@@ -3175,6 +3188,42 @@ struct GiriBulkPromptEditor: View {
 /// 0.17：お題の画面の欄（一覧の中のお題・お題の欄・回答の欄）。
 enum GiriNoteRowsPart { case overview, prompt, answers }
 
+/// 一覧の長押しメニューと、通常・固定中のお題の見出しで同じ内容をコピーする。
+private struct GiriPromptCopyButton: View {
+    let note: ThoughtNote
+    var iconHeight: CGFloat? = nil
+    @State private var copied = false
+
+    var body: some View {
+        if let text = note.promptCopyText {
+            copyButton("お題をコピー") { UIPasteboard.general.string = text }
+        } else if note.kind != .free, let image = thoughtUIImage(note) {
+            copyButton("お題の画像をコピー") { UIPasteboard.general.image = image }
+        }
+    }
+
+    private func copyButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            copied = true
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } label: {
+            let label = Label(copied ? "コピーしました" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
+            if let iconHeight {
+                label.labelStyle(.iconOnly).font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
+                    .frame(width: 36, height: iconHeight).contentShape(Rectangle())
+            } else {
+                label
+            }
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
 /// 0.17：お題の欄（お題・画像・作題者・このお題に参加）と、回答の欄（自分の回答／他人の回答のタブ）。
 struct GiriNoteSections: View {
     let note: ThoughtNote
@@ -3188,6 +3237,7 @@ struct GiriNoteSections: View {
                 HStack {
                     AppCardSectionTitle(title: "お題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo)
                     Spacer(minLength: 8)
+                    GiriPromptCopyButton(note: note, iconHeight: 32).buttonStyle(.borderless)
                     Button { withAnimation { pinned = true } } label: {
                         Image(systemName: "pin").font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
                             .frame(width: 36, height: 32).contentShape(Rectangle())
@@ -3229,6 +3279,7 @@ struct GiriPinnedPrompt: View {
             HStack(spacing: 8) {
                 AppCardSectionTitle(title: "お題", systemImage: "lightbulb", accentColor: AppSectionAccent.memo)
                 Spacer(minLength: 8)
+                GiriPromptCopyButton(note: note, iconHeight: 28).buttonStyle(.plain)
                 Button(action: onUnpin) {
                     Image(systemName: "pin.fill").font(.body.weight(.semibold)).foregroundStyle(accentActionColor)
                         .frame(width: 36, height: 28).contentShape(Rectangle())

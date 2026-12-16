@@ -84,6 +84,8 @@ enum GiriNavigationTestSeed {
                 first.eventId = meeting.id
                 first.roundId = round.id
                 first.participates = false
+                first.answerRecords = [AnswerRecord(id: "older", text: "先に追加した回答"),
+                                       AnswerRecord(id: "newer", text: "後に追加した回答")]
                 try store.saveNote(first)
             }
             }

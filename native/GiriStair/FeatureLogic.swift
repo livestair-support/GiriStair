@@ -2755,15 +2755,25 @@ private func giriNoteUpdatingAnswers(_ note: ThoughtNote, now: Date, _ change: (
     return updated
 }
 
-/// 回答案の並び：追加した順、または印の順（◎ → 点数の高い順 → 〇 → △ → 印なし → ×）。
+/// 表示だけを並べ替える。記録は古い順に追加し、編集や提出で位置を変えない。
 enum GiriAnswerOrder: String, CaseIterable, Identifiable {
-    case added, mark
+    case added, newest, mark
     var id: String { rawValue }
-    var title: String { self == .added ? "追加順" : "印の順" }
+    var title: String {
+        switch self {
+        case .added: return "追加順"
+        case .newest: return "新しい順"
+        case .mark: return "印の順"
+        }
+    }
 }
 
 func giriSortedAnswers(_ records: [AnswerRecord], order: GiriAnswerOrder) -> [AnswerRecord] {
-    guard order == .mark else { return records }
+    switch order {
+    case .added: return records
+    case .newest: return Array(records.reversed())
+    case .mark: break
+    }
     func key(_ mark: String) -> (Int, Double) {
         let value = giriHalfwidthAlphanumerics(mark)
         if value == "◎" { return (0, 0) }
@@ -2961,6 +2971,18 @@ func giriBulkPromptNotes(text: String, eventID: String?, roundID: String? = nil,
         note.createdAt = now.addingTimeInterval(Double(offset) * 0.001)
         note.updatedAt = note.createdAt
         return note
+    }
+}
+
+extension ThoughtNote {
+    /// 折り返し用の空白を入れる前の全文。旧版でお題がタイトルだけの時も扱う。
+    var promptCopyText: String? {
+        guard kind != .free else { return nil }
+        if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return prompt }
+        // 画像の仮タイトルや、回答だけの記録で先頭の回答をコピーしない。
+        guard imageDataBase64.isEmpty, !(kind == .answers && usesAnswerRecords),
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return title
     }
 }
 
